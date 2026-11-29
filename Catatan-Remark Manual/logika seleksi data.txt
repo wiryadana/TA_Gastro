@@ -1,0 +1,10 @@
+Saat ini dari hasil bivariat, predictor Utama albi tidak berhubungan signifikan dengan penyakit terkontrol. Kemudian variable perancu AFP dan up to seven hamper menyentuh p < 0,05; disisi lain dari hasil ini, di proposal saya hanya membutuhkan 68 pasien.
+
+buatkan saya quarto baru untuk proses seleksi ini.
+logika seleksi 68 dari 79 pasien dari data googlesheet;
+
+urutkan dari logika dan prioritas berikut
+1. exclude sampel yang tidak data lengkap atau data hasil meragukan
+2. exclude sampel yang tidak ada recist
+
+Dari semua kemungkinan scenario ekslusi sampel, buatkan saya ringkasannya masing-masing, terutama ringkasan mengutamakan hasil yang ada variable predictor atau perancu menjadi berhubungan signifikan (P < 0,05) dan akibat-akibat lainnya. 

@@ -1,0 +1,1372 @@
+---
+title: "HUBUNGAN SKOR ALBUMIN-BILIRUBIN (ALBI) PRA-TERAPI DENGAN RESPON RADIOLOGIS TERAPI LENVATINIB DALAM RENTANG 12–16 MINGGU PERTAMA PADA KARSINOMA SEL HATI YANG TIDAK DAPAT DIRESEKSI"
+date: now
+date-format: "DD MMMM YYYY, HH:mm"
+author:
+  - name: Kadek Adit Wiryadana
+    email: wiryadana.2371041012@student.unud.ac.id
+    corresponding: true
+    affiliations:
+      - id: ppds
+        name: Program Studi Pendidikan Dokter Spesialis Penyakit Dalam, Fakultas Kedokteran, Universitas Udayana / RSUP Prof. dr. I.G.N.G. Ngoerah
+        city: Denpasar
+        country: Indonesia
+  - name: Gde Somayana
+    affiliations:
+      - id: geh
+        name: Divisi Gastroenterohepatologi, Departemen Ilmu Penyakit Dalam, Fakultas Kedokteran, Universitas Udayana / RSUP Prof. dr. I.G.N.G. Ngoerah
+        city: Denpasar
+        country: Indonesia
+  - name: I Komang Agus Wira Nugraha
+    affiliations:
+      - ref: geh
+format:
+  docx:
+    echo: false
+    warning: false
+    message: false
+    number-sections: true
+    number-offset: [4, 0]
+    reference-doc: Template_Tesis_IPD_Unud_2026.docx
+  html:
+    embed-resources: true
+    theme:
+      light: flatly
+      dark: darkly
+    toc: true
+    number-sections: true
+    number-offset: 4
+    code-fold: true
+    warning: false
+    message: false
+  pdf:
+    documentclass: report
+    keep-tex: true
+    number-sections: true
+    number-offset: 4
+    echo: false
+    warning: false
+    message: false
+bibliography: thesis_albi_lenvatinib.bib
+csl: Wiryadana-APA-7th.csl
+lang: id
+crossref:
+  chapters: true
+  tbl-title: Tabel
+  fig-title: Gambar
+  title-delim: ""
+---
+
+```{r}
+#| label: setup-and-data
+#| include: false
+#| warning: false
+#| message: false
+
+# ==============================================================================
+# 1. PAKET & SAKELAR KENDALI ANALISIS
+# ==============================================================================
+library(googlesheets4)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(knitr)
+library(ggplot2)
+library(DiagrammeR)
+
+SHOW_AUDIT        <- TRUE     # Ubah ke FALSE saat merender naskah tesis final
+TARGET_N          <- 68       # Besar sampel minimal sesuai proposal
+MODE_PRIOR_TX     <- "auto"   # "auto" (eksklusi jika n tanpa prior tx >= 68), "exclude", atau "include"
+MODE_RR           <- "DCR"    # "DCR" = ALBI Derajat 1 pendukung Penyakit Terkontrol (harapan RR > 1)
+                              # "PD"  = ALBI Derajat 2-3 faktor risiko Penyakit Progresif (harapan RR > 1)
+MAX_MISSING_MULTI <- 0.20     # Proporsi missing maksimal kandidat multivariat
+SHEET_TARGET      <- "MAIN_60"
+BIB_FILE          <- "thesis_albi_lenvatinib.bib"
+TAHUN_TESIS       <- 2026
+DIR_FIG_EXPORT    <- "Figures_Thesis_Editable"
+dir.create(DIR_FIG_EXPORT, showWarnings = FALSE)
+
+# Fungsi bantu konversi & format angka baku Indonesia (desimal koma, ribuan titik)
+to_chr <- function(x) {
+  if (is.list(x)) {
+    vapply(x, function(el) if (length(el) == 0 || is.null(el)) NA_character_ else as.character(el[1]), character(1))
+  } else {
+    as.character(x)
+  }
+}
+
+to_num <- function(x) {
+  s <- trimws(to_chr(x))
+  s[s %in% c("", "-", "NA", "N/A", "Tidak ada", "NULL")] <- NA_character_
+  s <- gsub("^[<>]=?\\s*", "", s)
+  s <- ifelse(grepl(",", s) & grepl("\\.", s), gsub(",", "", s), gsub(",", ".", s))
+  suppressWarnings(as.numeric(s))
+}
+
+to_date_safe <- function(x) {
+  if (inherits(x, "Date")) return(x)
+  if (inherits(x, "POSIXt")) return(as.Date(x))
+  s <- trimws(to_chr(x))
+  s[s %in% c("", "-", "NA", "Tidak ada")] <- NA_character_
+  d <- suppressWarnings(as.Date(s))
+  miss <- is.na(d) & !is.na(s)
+  if (any(miss)) {
+    d[miss] <- suppressWarnings(as.Date(s[miss], format = "%d/%m/%Y"))
+  }
+  d
+}
+
+fmt_num <- function(x, digits = 2, big_mark = ".") {
+  vapply(x, function(v) {
+    if (is.na(v) || is.nan(v) || is.infinite(v)) return("-")
+    trimws(formatC(round(v, digits), format = "f", digits = digits,
+                   decimal.mark = ",", big.mark = big_mark))
+  }, character(1))
+}
+
+fmt_p <- function(p) {
+  vapply(p, function(v) {
+    if (is.na(v)) return("-")
+    if (v < 0.001) return("<0,001")
+    trimws(formatC(round(v, 3), format = "f", digits = 3, decimal.mark = ","))
+  }, character(1))
+}
+
+# ==============================================================================
+# 2. IMPOR DATA DARI GOOGLE SHEETS (KOLOM A:AF + AO TAB MAIN_60)
+# ==============================================================================
+gs4_auth(email = TRUE)
+
+url_sheet <- "[https://docs.google.com/spreadsheets/d/1A6WNMCTLlWBLoow7D_ak3Yjy1DNDGgSv26aveFiQTJY/edit?gid=0#gid=0](https://docs.google.com/spreadsheets/d/1A6WNMCTLlWBLoow7D_ak3Yjy1DNDGgSv26aveFiQTJY/edit?gid=0#gid=0)"
+
+data_raw_main <- read_sheet(
+  ss        = url_sheet,
+  sheet     = SHEET_TARGET,
+  range     = "A:AF",
+  col_types = "c"
+)
+
+data_raw_cr <- read_sheet(
+  ss        = url_sheet,
+  sheet     = SHEET_TARGET,
+  range     = paste0("AO1:AO", nrow(data_raw_main) + 1),
+  col_types = "c"
+)
+
+if (nrow(data_raw_cr) < nrow(data_raw_main)) {
+  data_raw_cr <- bind_rows(
+    data_raw_cr,
+    tibble(Creatinin_pretreatment = rep(NA_character_, nrow(data_raw_main) - nrow(data_raw_cr)))
+  )
+}
+
+data_raw <- bind_cols(data_raw_main, data_raw_cr) %>%
+  filter(!is.na(RM) & trimws(RM) != "")
+
+# ==============================================================================
+# 3. PEMBERSIHAN & KALKULASI VARIABEL SESUAI DEFINISI OPERASIONAL PROPOSAL
+# ==============================================================================
+data_clean <- data_raw %>%
+  mutate(
+    Usia_Num          = to_num(USIA_DIAGNOSIS),
+    ECOG_Num          = to_num(ECOG_SKOR),
+    CTP_Skor_Num      = to_num(CTP_SKOR_ANGKA),
+    mCCI_Num          = to_num(MCCI_SKOR),
+    AFP_ng_Num        = to_num(AFP_NG_ML),
+    PIVKA_Num         = to_num(PIVKA_II_MAU_ML),
+    Albumin_gdL       = to_num(ALBUMIN_G_DL),
+    Bilirubin_mgdL    = to_num(BILIRUBIN_TOTAL_MG_DL),
+    Limfosit_Num      = to_num(LIMFOSIT_TOTAL_MM3),
+    BB_kg             = to_num(BERAT_BADAN_KG),
+    Dosis_Awal_Aktual = to_num(DOSIS_AWAL_LENVATINIB_MG),
+    Total_Dosis_12m   = to_num(TOTAL_DOSIS_TERIMA_12MG),
+    Jumlah_Nodul      = to_num(JUMLAH_NODUL),
+    Ukuran_Maks_cm    = to_num(UKURAN_NODUL_TERBESAR_CM),
+    Creatinin_Num     = to_num(Creatinin_pretreatment),
+    ALBI_Sheet        = to_num(SKOR_ALBI),
+    PNI_Sheet         = to_num(SKOR_PNI),
+    RDI_Sheet         = to_num(RDI_PERSEN),
+
+    Tgl_Mulai         = to_date_safe(TGL_MULAI_TERAPI),
+    Tgl_Eval          = to_date_safe(TGL_EVALUASI_12MG),
+    Tgl_FU_Meninggal  = to_date_safe(TGL_MENINGGAL_ATAU_TERAKHIR_FOLLOWUP),
+    Hari_ke_Evaluasi  = as.numeric(Tgl_Eval - Tgl_Mulai),
+    Hari_FU           = as.numeric(Tgl_FU_Meninggal - Tgl_Mulai),
+
+    # Deteksi bila ada baris bertanda eksklusi / belum pernah menerima lenvatinib
+    Is_No_Lenva = grepl(
+      "eksklusi|belum.*lenva|tidak.*lenva|bukan lenva",
+      paste(coalesce(TGL_MULAI_TERAPI, ""), coalesce(MRECIST_HASIL, ""), coalesce(RIWAYAT_TERAPI_SEBELUMNYA, "")),
+      ignore.case = TRUE
+    ),
+
+    Usia_Kat = factor(
+      ifelse(Usia_Num < 60, "< 60 tahun", "≥ 60 tahun"),
+      levels = c("≥ 60 tahun", "< 60 tahun")
+    ),
+    Jenis_Kelamin = case_when(
+      grepl("^L", trimws(JENIS_KELAMIN), ignore.case = TRUE) ~ "Laki-laki",
+      grepl("^P", trimws(JENIS_KELAMIN), ignore.case = TRUE) ~ "Perempuan",
+      TRUE ~ NA_character_
+    ),
+    BCLC_Detail = case_when(
+      grepl("^0|^A", toupper(trimws(BCLC_STADIUM))) ~ "BCLC A",
+      grepl("^B",    toupper(trimws(BCLC_STADIUM))) ~ "BCLC B",
+      grepl("^C",    toupper(trimws(BCLC_STADIUM))) ~ "BCLC C",
+      grepl("^D",    toupper(trimws(BCLC_STADIUM))) ~ "BCLC D",
+      TRUE ~ NA_character_
+    ),
+    BCLC_Kat = case_when(
+      BCLC_Detail %in% c("BCLC A", "BCLC B") ~ "BCLC A–B",
+      BCLC_Detail %in% c("BCLC C", "BCLC D") ~ "BCLC C–D",
+      TRUE ~ NA_character_
+    ),
+    Etiologi_Kat = case_when(
+      grepl("non", trimws(ETIOLOGI_KELOMPOK), ignore.case = TRUE) ~ "Non-viral",
+      grepl("viral", trimws(ETIOLOGI_KELOMPOK), ignore.case = TRUE) ~ "Viral",
+      TRUE ~ NA_character_
+    ),
+    CTP_Kat = case_when(
+      toupper(trimws(CTP_KELAS)) == "A" ~ "CTP A",
+      toupper(trimws(CTP_KELAS)) %in% c("B", "C", "B-C") ~ "CTP B–C",
+      !is.na(CTP_Skor_Num) & CTP_Skor_Num <= 6 ~ "CTP A",
+      !is.na(CTP_Skor_Num) & CTP_Skor_Num >= 7 ~ "CTP B–C",
+      TRUE ~ NA_character_
+    ),
+    ECOG_Kat = case_when(
+      ECOG_Num %in% c(0, 1) ~ "ECOG 0–1",
+      ECOG_Num >= 2         ~ "ECOG ≥ 2",
+      TRUE ~ NA_character_
+    ),
+
+    Riwayat_Tx_Raw = trimws(coalesce(RIWAYAT_TERAPI_SEBELUMNYA, "")),
+    Is_Transplant  = grepl("transplant", Riwayat_Tx_Raw, ignore.case = TRUE),
+    Is_Prior_Tx    = (!Is_Transplant) & grepl("tace|reseksi|ablasi|rfa|sbrt|tare|operasi|peit", Riwayat_Tx_Raw, ignore.case = TRUE),
+
+    # 1. Skor ALBI (titik potong standar) & mALBI (analisis sensitivitas)
+    Skor_ALBI_Calc = ifelse(
+      !is.na(Bilirubin_mgdL) & Bilirubin_mgdL > 0 & !is.na(Albumin_gdL),
+      (0.66 * log10(Bilirubin_mgdL * 17.1)) - (0.085 * (Albumin_gdL * 10)),
+      NA_real_
+    ),
+    Skor_ALBI  = coalesce(Skor_ALBI_Calc, ALBI_Sheet),
+    ALBI_Grade = case_when(
+      Skor_ALBI <= -2.60                     ~ "Derajat 1",
+      Skor_ALBI > -2.60 & Skor_ALBI <= -1.39 ~ "Derajat 2",
+      Skor_ALBI > -1.39                      ~ "Derajat 3",
+      TRUE ~ NA_character_
+    ),
+    ALBI_Kat = factor(
+      ifelse(Skor_ALBI <= -2.60, "ALBI Derajat 1 (≤ -2,60)", "ALBI Derajat 2–3 (> -2,60)"),
+      levels = c("ALBI Derajat 2–3 (> -2,60)", "ALBI Derajat 1 (≤ -2,60)")
+    ),
+    mALBI_Kat = factor(
+      ifelse(Skor_ALBI <= -2.27, "mALBI 1–2a (≤ -2,27)", "mALBI 2b–3 (> -2,27)"),
+      levels = c("mALBI 2b–3 (> -2,27)", "mALBI 1–2a (≤ -2,27)")
+    ),
+
+    # 2. Luaran Respon Radiologis mRECIST 12–16 Minggu (Pendekatan ITT)
+    mRECIST_Raw = trimws(coalesce(MRECIST_HASIL, "")),
+    Respon_Detail = case_when(
+      grepl("^CR$|complete", mRECIST_Raw, ignore.case = TRUE)              ~ "Complete Response (CR)",
+      grepl("^PR$|partial", mRECIST_Raw, ignore.case = TRUE)               ~ "Partial Response (PR)",
+      grepl("^SD$|stable", mRECIST_Raw, ignore.case = TRUE)                ~ "Stable Disease (SD)",
+      grepl("^PD$|progressive", mRECIST_Raw, ignore.case = TRUE)           ~ "Progressive Disease (CT Evaluasi)",
+      grepl("meninggal|death|wafat|dead", mRECIST_Raw, ignore.case = TRUE) ~ "Meninggal / Tanpa CT (ITT)",
+      mRECIST_Raw %in% c("", "-", "NA", "N/A", "Tidak ada", "Belum evaluasi") ~ "Meninggal / Tanpa CT (ITT)",
+      TRUE ~ paste0("Lainnya (", mRECIST_Raw, ")")
+    ),
+    Status_Evaluasi = ifelse(
+      Respon_Detail %in% c("Complete Response (CR)", "Partial Response (PR)",
+                           "Stable Disease (SD)", "Progressive Disease (CT Evaluasi)"),
+      "CT Evaluasi 12–16 Minggu",
+      "Tanpa CT / Meninggal (ITT)"
+    ),
+    Respon_Kat = factor(
+      ifelse(Respon_Detail %in% c("Complete Response (CR)", "Partial Response (PR)", "Stable Disease (SD)"),
+             "Penyakit Terkontrol", "Penyakit Progresif"),
+      levels = c("Penyakit Terkontrol", "Penyakit Progresif")
+    ),
+    Respon_Bin         = ifelse(Respon_Kat == "Penyakit Terkontrol", 1L, 0L),
+    PD_Bin             = ifelse(Respon_Kat == "Penyakit Progresif", 1L, 0L),
+    Meninggal_Dini_Bin = ifelse(Status_Evaluasi != "CT Evaluasi 12–16 Minggu", 1L, 0L),
+
+    # 3. PNI
+    Skor_PNI_Calc = ifelse(
+      !is.na(Albumin_gdL) & !is.na(Limfosit_Num),
+      (10 * Albumin_gdL) + (0.005 * Limfosit_Num),
+      NA_real_
+    ),
+    Skor_PNI = coalesce(Skor_PNI_Calc, PNI_Sheet),
+    PNI_Kat  = factor(
+      ifelse(Skor_PNI >= 49.75, "PNI Baik (≥ 49,75)", "PNI Buruk (< 49,75)"),
+      levels = c("PNI Buruk (< 49,75)", "PNI Baik (≥ 49,75)")
+    ),
+
+    # 4. Up-to-Seven
+    Skor_UpToSeven = ifelse(
+      !is.na(Jumlah_Nodul) & !is.na(Ukuran_Maks_cm),
+      Jumlah_Nodul + Ukuran_Maks_cm,
+      NA_real_
+    ),
+    UpToSeven_Kat = case_when(
+      !is.na(Skor_UpToSeven) & Skor_UpToSeven <= 7 ~ "Sesuai (≤ 7)",
+      !is.na(Skor_UpToSeven) & Skor_UpToSeven > 7  ~ "Tidak Sesuai (> 7)",
+      grepl("within|sesuai|in", UP_TO_SEVEN_STATUS, ignore.case = TRUE) ~ "Sesuai (≤ 7)",
+      grepl("beyond|out|tidak", UP_TO_SEVEN_STATUS, ignore.case = TRUE) ~ "Tidak Sesuai (> 7)",
+      TRUE ~ NA_character_
+    ),
+    UpToSeven_Kat = factor(UpToSeven_Kat, levels = c("Tidak Sesuai (> 7)", "Sesuai (≤ 7)")),
+
+    # 5. RDI 12 Minggu berbasis Berat Badan
+    Dosis_Standar_BB = ifelse(BB_kg >= 60, 12, 8),
+    RDI_Calc = ifelse(
+      !is.na(Total_Dosis_12m) & !is.na(Dosis_Standar_BB),
+      (Total_Dosis_12m / (Dosis_Standar_BB * 84)) * 100,
+      NA_real_
+    ),
+    RDI_12m = coalesce(RDI_Calc, RDI_Sheet),
+    RDI_Kat = factor(
+      ifelse(RDI_12m > 66.7, "RDI > 66,7%", "RDI ≤ 66,7%"),
+      levels = c("RDI ≤ 66,7%", "RDI > 66,7%")
+    ),
+
+    # 6. AFP, PIVKA-II, mCCI, Prior Tx
+    AFP_Kat = factor(
+      ifelse(AFP_ng_Num < 200, "AFP < 200 ng/mL", "AFP ≥ 200 ng/mL"),
+      levels = c("AFP ≥ 200 ng/mL", "AFP < 200 ng/mL")
+    ),
+    PIVKA_Kat = factor(
+      ifelse(PIVKA_Num < 40, "PIVKA-II < 40 mAU/mL", "PIVKA-II ≥ 40 mAU/mL"),
+      levels = c("PIVKA-II ≥ 40 mAU/mL", "PIVKA-II < 40 mAU/mL")
+    ),
+    mCCI_Kat = factor(
+      ifelse(mCCI_Num <= 1, "mCCI Rendah (0–1)", "mCCI Tinggi (≥ 2)"),
+      levels = c("mCCI Tinggi (≥ 2)", "mCCI Rendah (0–1)")
+    ),
+    Prior_Tx_Kat = factor(
+      ifelse(Is_Prior_Tx, "Ada Riwayat TACE/Reseksi/Ablasi", "Naif Terapi"),
+      levels = c("Ada Riwayat TACE/Reseksi/Ablasi", "Naif Terapi")
+    )
+  )
+
+# ==============================================================================
+# 4. PENERAPAN KRITERIA INKLUSI & EKSKLUSI
+# ==============================================================================
+n_terjangkau  <- nrow(data_clean)
+n_ex_no_lenva <- sum(data_clean$Is_No_Lenva, na.rm = TRUE)
+n_ex_usia     <- sum(with(data_clean, !Is_No_Lenva & (is.na(Usia_Num) | Usia_Num < 18)), na.rm = TRUE)
+n_ex_trans    <- sum(with(data_clean, !Is_No_Lenva & Is_Transplant), na.rm = TRUE)
+n_ex_albi_na  <- sum(with(data_clean, !Is_No_Lenva & is.na(Skor_ALBI)), na.rm = TRUE)
+
+data_base <- data_clean %>%
+  filter(!Is_No_Lenva, !is.na(Usia_Num) & Usia_Num >= 18, !Is_Transplant, !is.na(Skor_ALBI))
+
+n_prior_tx_avail <- sum(data_base$Is_Prior_Tx, na.rm = TRUE)
+n_tanpa_prior_tx <- sum(!data_base$Is_Prior_Tx, na.rm = TRUE)
+
+exclude_prior_final <- case_when(
+  MODE_PRIOR_TX == "exclude" ~ TRUE,
+  MODE_PRIOR_TX == "include" ~ FALSE,
+  TRUE ~ (n_tanpa_prior_tx >= TARGET_N)
+)
+
+if (exclude_prior_final) {
+  df <- data_base %>% filter(!Is_Prior_Tx)
+  n_ex_prior_used <- n_prior_tx_avail
+  ket_prior_tx <- paste0(
+    "jumlah sampel tanpa riwayat terapi sebelumnya (n = ", n_tanpa_prior_tx,
+    ") memenuhi target minimal (n ≥ ", TARGET_N, "), sehingga ", n_prior_tx_avail,
+    " pasien dengan riwayat TACE/reseksi/ablasi dieksklusi"
+  )
+} else {
+  df <- data_base
+  n_ex_prior_used <- 0
+  ket_prior_tx <- paste0(
+    "jumlah sampel tanpa riwayat terapi sebelumnya (n = ", n_tanpa_prior_tx,
+    ") belum mencapai target minimal (n = ", TARGET_N, "), sehingga ", n_prior_tx_avail,
+    " pasien dengan riwayat TACE/reseksi/ablasi tetap diinklusi sebagai kovariat"
+  )
+}
+
+# Urutan level faktor: [1] = referensi risiko, [2] = faktor pendukung DCR (harapan RR > 1 untuk DCR)
+bclc_lvls_ada <- intersect(c("BCLC A", "BCLC B", "BCLC C", "BCLC D"), unique(na.omit(df$BCLC_Detail)))
+
+df <- df %>%
+  mutate(
+    Jenis_Kelamin = factor(Jenis_Kelamin, levels = c("Perempuan", "Laki-laki")),
+    BCLC_Detail   = factor(BCLC_Detail, levels = bclc_lvls_ada),
+    BCLC_Kat      = factor(BCLC_Kat, levels = c("BCLC C–D", "BCLC A–B")),
+    Etiologi_Kat  = factor(Etiologi_Kat, levels = c("Non-viral", "Viral")),
+    CTP_Kat       = factor(CTP_Kat, levels = c("CTP B–C", "CTP A")),
+    ECOG_Kat      = factor(ECOG_Kat, levels = c("ECOG ≥ 2", "ECOG 0–1"))
+  )
+
+# ==============================================================================
+# 5. RINGKASAN ANGKA DESKRIPTIF (UNTUK INLINE R HASIL & PEMBAHASAN)
+# ==============================================================================
+n_final       <- nrow(df)
+n_ctrl_tot    <- sum(df$Respon_Bin == 1, na.rm = TRUE)
+n_pd_tot      <- sum(df$Respon_Bin == 0, na.rm = TRUE)
+pct_ctrl_tot  <- fmt_num(100 * n_ctrl_tot / n_final, 1)
+pct_pd_tot    <- fmt_num(100 * n_pd_tot / n_final, 1)
+
+n_cr          <- sum(df$Respon_Detail == "Complete Response (CR)", na.rm = TRUE)
+n_pr          <- sum(df$Respon_Detail == "Partial Response (PR)", na.rm = TRUE)
+n_sd          <- sum(df$Respon_Detail == "Stable Disease (SD)", na.rm = TRUE)
+n_pd_ct       <- sum(df$Respon_Detail == "Progressive Disease (CT Evaluasi)", na.rm = TRUE)
+n_itt_pd      <- sum(df$Status_Evaluasi != "CT Evaluasi 12–16 Minggu", na.rm = TRUE)
+n_orr_tot     <- n_cr + n_pr
+pct_cr        <- fmt_num(100 * n_cr / n_final, 1)
+pct_pr        <- fmt_num(100 * n_pr / n_final, 1)
+pct_sd        <- fmt_num(100 * n_sd / n_final, 1)
+pct_pd_ct     <- fmt_num(100 * n_pd_ct / n_final, 1)
+pct_itt_pd    <- fmt_num(100 * n_itt_pd / n_final, 1)
+pct_orr_itt   <- fmt_num(100 * n_orr_tot / n_final, 1)
+
+df_pp         <- df %>% filter(Status_Evaluasi == "CT Evaluasi 12–16 Minggu")
+n_pp          <- nrow(df_pp)
+pct_dcr_pp    <- fmt_num(100 * n_ctrl_tot / n_pp, 1)
+pct_orr_pp    <- fmt_num(100 * n_orr_tot / n_pp, 1)
+
+n_albi1       <- sum(df$ALBI_Grade == "Derajat 1", na.rm = TRUE)
+n_albi2       <- sum(df$ALBI_Grade == "Derajat 2", na.rm = TRUE)
+n_albi3       <- sum(df$ALBI_Grade == "Derajat 3", na.rm = TRUE)
+n_albi23      <- n_albi2 + n_albi3
+pct_albi1     <- fmt_num(100 * n_albi1 / n_final, 1)
+pct_albi2     <- fmt_num(100 * n_albi2 / n_final, 1)
+pct_albi3     <- fmt_num(100 * n_albi3 / n_final, 1)
+pct_albi23    <- fmt_num(100 * n_albi23 / n_final, 1)
+rasio_albi    <- fmt_num(n_albi23 / n_albi1, 1)
+
+n_albi1_ctrl  <- sum(df$ALBI_Grade == "Derajat 1" & df$Respon_Bin == 1, na.rm = TRUE)
+n_albi1_pd    <- sum(df$ALBI_Grade == "Derajat 1" & df$Respon_Bin == 0, na.rm = TRUE)
+n_albi23_ctrl <- sum(df$ALBI_Grade != "Derajat 1" & df$Respon_Bin == 1, na.rm = TRUE)
+n_albi23_pd   <- sum(df$ALBI_Grade != "Derajat 1" & df$Respon_Bin == 0, na.rm = TRUE)
+
+usia_mean_sd  <- paste0(fmt_num(mean(df$Usia_Num, na.rm = TRUE), 2), " ± ", fmt_num(sd(df$Usia_Num, na.rm = TRUE), 2))
+usia_mean_1   <- fmt_num(mean(df$Usia_Num, na.rm = TRUE), 1)
+n_laki        <- sum(df$Jenis_Kelamin == "Laki-laki", na.rm = TRUE)
+pct_laki      <- fmt_num(100 * n_laki / n_final, 1)
+n_viral       <- sum(df$Etiologi_Kat == "Viral", na.rm = TRUE)
+pct_viral     <- fmt_num(100 * n_viral / n_final, 1)
+
+n_bclc_valid   <- sum(!is.na(df$BCLC_Detail))
+n_bclc_missing <- sum(is.na(df$BCLC_Detail))
+n_bclc_c       <- sum(df$BCLC_Detail == "BCLC C", na.rm = TRUE)
+pct_bclc_c     <- fmt_num(100 * n_bclc_c / n_bclc_valid, 1)
+
+n_up7_within   <- sum(df$UpToSeven_Kat == "Sesuai (≤ 7)", na.rm = TRUE)
+n_up7_beyond   <- sum(df$UpToSeven_Kat == "Tidak Sesuai (> 7)", na.rm = TRUE)
+pct_up7_beyond <- fmt_num(100 * n_up7_beyond / sum(!is.na(df$UpToSeven_Kat)), 1)
+
+pct_ctp_bc     <- fmt_num(100 * mean(df$CTP_Kat == "CTP B–C", na.rm = TRUE), 1)
+pct_pni_buruk  <- fmt_num(100 * mean(df$PNI_Kat == "PNI Buruk (< 49,75)", na.rm = TRUE), 1)
+
+n_pivka        <- sum(!is.na(df$PIVKA_Num))
+pct_pivka      <- fmt_num(100 * n_pivka / n_final, 1)
+
+n_mcci_lo      <- sum(df$mCCI_Kat == "mCCI Rendah (0–1)", na.rm = TRUE)
+n_mcci_hi      <- sum(df$mCCI_Kat == "mCCI Tinggi (≥ 2)", na.rm = TRUE)
+pct_mcci_lo    <- fmt_num(100 * n_mcci_lo / sum(!is.na(df$mCCI_Kat)), 1)
+pct_mcci_hi    <- fmt_num(100 * n_mcci_hi / sum(!is.na(df$mCCI_Kat)), 1)
+
+med_cr         <- fmt_num(median(df$Creatinin_Num, na.rm = TRUE), 2)
+p_cr_kont      <- fmt_p(suppressWarnings(wilcox.test(Creatinin_Num ~ Respon_Bin, data = df)$p.value))
+
+med_albi_ctrl  <- fmt_num(median(df$Skor_ALBI[df$Respon_Bin == 1], na.rm = TRUE), 2)
+med_albi_pd    <- fmt_num(median(df$Skor_ALBI[df$Respon_Bin == 0], na.rm = TRUE), 2)
+p_albi_kont    <- fmt_p(suppressWarnings(wilcox.test(Skor_ALBI ~ Respon_Bin, data = df)$p.value))
+
+med_afp_ctrl   <- fmt_num(median(df$AFP_ng_Num[df$Respon_Bin == 1], na.rm = TRUE), 2)
+med_afp_pd     <- fmt_num(median(df$AFP_ng_Num[df$Respon_Bin == 0], na.rm = TRUE), 2)
+p_afp_kont_num <- suppressWarnings(wilcox.test(AFP_ng_Num ~ Respon_Bin, data = df)$p.value)
+p_afp_kont     <- fmt_p(p_afp_kont_num)
+
+med_rdi        <- fmt_num(median(df$RDI_12m, na.rm = TRUE), 1)
+pct_rdi_hi     <- fmt_num(100 * mean(df$RDI_Kat == "RDI > 66,7%", na.rm = TRUE), 1)
+
+# Normalitas variabel numerik (Shapiro-Wilk)
+p_shapiro_usia <- shapiro.test(na.omit(df$Usia_Num))$p.value
+p_shapiro_pni  <- shapiro.test(na.omit(df$Skor_PNI))$p.value
+p_shapiro_albi <- shapiro.test(na.omit(df$Skor_ALBI))$p.value
+
+# Keterangan otomatis variabel missing untuk Keterbatasan (5.2.4)
+miss_items <- c(
+  if (n_bclc_missing > 0) paste0(n_bclc_missing, " pasien tanpa klasifikasi stadium BCLC"),
+  if (sum(is.na(df$Creatinin_Num)) > 0) paste0(sum(is.na(df$Creatinin_Num)), " pasien tanpa data kreatinin pra-terapi"),
+  if (sum(is.na(df$RDI_12m)) > 0) paste0(sum(is.na(df$RDI_12m)), " pasien tanpa data RDI 12 minggu")
+)
+ket_missing_keterbatasan <- if (length(miss_items) > 0) {
+  paste0(" serta sebagian kecil data klinis (", paste(miss_items, collapse = ", "), ")")
+} else {
+  ""
+}
+```
+
+```{r}
+#| label: calc-bivariat
+#| include: false
+#| warning: false
+#| message: false
+
+# ==============================================================================
+# 6. ANALISIS BIVARIAT 2x2 (CHI-SQUARE / FISHER EXACT + RELATIVE RISK)
+# ==============================================================================
+# Konvensi:
+#   MODE_RR == "DCR": Baris 1 = faktor pendukung DCR (lvls[2]), Outcome = Penyakit Terkontrol (harapan RR > 1)
+#   MODE_RR == "PD" : Baris 1 = faktor risiko PD (lvls[1]),     Outcome = Penyakit Progresif  (harapan RR > 1)
+
+calc_bivar <- function(data, var_name, label_var, mode = MODE_RR, custom_outcome = NULL) {
+  y_col <- if (!is.null(custom_outcome)) {
+    custom_outcome
+  } else if (mode == "PD") {
+    "PD_Bin"
+  } else {
+    "Respon_Bin"
+  }
+
+  d_sub <- data %>%
+    select(x = all_of(var_name), y = all_of(y_col), ctrl = Respon_Bin) %>%
+    filter(!is.na(x) & !is.na(y))
+
+  n_valid <- nrow(d_sub)
+  prop_na <- (nrow(data) - n_valid) / nrow(data)
+  lvls    <- levels(d_sub$x)
+
+  if (n_valid < 5 || length(lvls) != 2) return(NULL)
+
+  # Tentukan baris paparan (exp_lvl) & baris referensi (ref_lvl)
+  if (is.null(custom_outcome) && mode == "PD") {
+    exp_lvl <- lvls[1]
+    ref_lvl <- lvls[2]
+  } else {
+    exp_lvl <- lvls[2]
+    ref_lvl <- lvls[1]
+  }
+
+  # Sel 2x2 untuk perhitungan RR (y == 1 adalah kejadian target)
+  a <- sum(d_sub$x == exp_lvl & d_sub$y == 1)
+  b <- sum(d_sub$x == exp_lvl & d_sub$y == 0)
+  c <- sum(d_sub$x == ref_lvl & d_sub$y == 1)
+  d <- sum(d_sub$x == ref_lvl & d_sub$y == 0)
+
+  if ((a + b) == 0 || (c + d) == 0) return(NULL)
+
+  mat <- matrix(c(a, b, c, d), nrow = 2, byrow = TRUE)
+  chi_obj <- suppressWarnings(chisq.test(mat, correct = FALSE))
+
+  if (any(chi_obj$expected < 5)) {
+    p_val  <- fisher.test(mat)$p.value
+    metode <- "Fisher Exact"
+  } else {
+    p_val  <- chi_obj$p.value
+    metode <- "Chi-square"
+  }
+
+  if (any(c(a, b, c, d) == 0)) {
+    a_c <- a + 0.5; b_c <- b + 0.5; c_c <- c + 0.5; d_c <- d + 0.5
+  } else {
+    a_c <- a; b_c <- b; c_c <- c; d_c <- d
+  }
+
+  p1 <- a_c / (a_c + b_c)
+  p0 <- c_c / (c_c + d_c)
+  rr <- p1 / p0
+  se_log_rr <- sqrt((1 / a_c) - (1 / (a_c + b_c)) + (1 / c_c) - (1 / (c_c + d_c)))
+  rr_lo <- exp(log(rr) - 1.96 * se_log_rr)
+  rr_hi <- exp(log(rr) + 1.96 * se_log_rr)
+
+  tibble(
+    Var_Col      = var_name,
+    Variabel     = label_var,
+    n_valid      = n_valid,
+    Prop_Missing = prop_na,
+    Exp_Lvl      = exp_lvl,
+    Ref_Lvl      = ref_lvl,
+    a = a, b = b, c = c, d = d,
+    n_exp = a + b, n_ref = c + d,
+    pct_exp = 100 * a / (a + b),
+    pct_ref = 100 * c / (c + d),
+    Teks_Exp = paste0(a, "/", a + b, " (", fmt_num(100 * a / (a + b), 1), "%)"),
+    Teks_Ref = paste0(c, "/", c + d, " (", fmt_num(100 * c / (c + d), 1), "%)"),
+    RR      = rr,
+    RR_Low  = rr_lo,
+    RR_High = rr_hi,
+    RR_CI   = paste0(fmt_num(rr, 2), " (", fmt_num(rr_lo, 2), "–", fmt_num(rr_hi, 2), ")"),
+    p_num   = p_val,
+    p_value = fmt_p(p_val),
+    Uji     = metode
+  )
+}
+
+daftar_prediktor <- list(
+  c("ALBI_Kat",      "Skor ALBI Pra-Terapi"),
+  c("Usia_Kat",      "Usia saat Diagnosis"),
+  c("Jenis_Kelamin", "Jenis Kelamin"),
+  c("BCLC_Kat",      "Stadium BCLC"),
+  c("Etiologi_Kat",  "Etiologi KSH"),
+  c("CTP_Kat",       "Skor Child-Pugh (CTP)"),
+  c("ECOG_Kat",      "Status Performa ECOG"),
+  c("AFP_Kat",       "Kadar AFP Pra-Terapi"),
+  c("PNI_Kat",       "Prognostic Nutritional Index (PNI)"),
+  c("UpToSeven_Kat", "Beban Tumor (Up-to-Seven)"),
+  c("mCCI_Kat",      "Komorbiditas (mCCI)"),
+  c("RDI_Kat",       "Relative Dose Intensity (RDI 12 Minggu)")
+)
+
+if (!exclude_prior_final && n_prior_tx_avail > 0) {
+  daftar_prediktor <- append(daftar_prediktor, list(c("Prior_Tx_Kat", "Riwayat Terapi Sebelumnya")))
+}
+
+hasil_bivariat <- bind_rows(lapply(daftar_prediktor, function(v) calc_bivar(df, v[1], v[2], mode = MODE_RR)))
+
+# Ekstraksi cepat per variabel (untuk inline R Pembahasan)
+get_biv <- function(col_name) {
+  r <- hasil_bivariat %>% filter(Var_Col == col_name)
+  list(
+    n = r$n_valid, exp = r$Exp_Lvl, ref = r$Ref_Lvl,
+    teks_exp = r$Teks_Exp, teks_ref = r$Teks_Ref,
+    pct_exp = fmt_num(r$pct_exp, 1), pct_ref = fmt_num(r$pct_ref, 1),
+    diff_pct = fmt_num(abs(r$pct_exp - r$pct_ref), 1),
+    rr = fmt_num(r$RR, 2), lo = fmt_num(r$RR_Low, 2), hi = fmt_num(r$RR_High, 2),
+    rr_ci = r$RR_CI, p = r$p_value, p_num = r$p_num, uji = r$Uji
+  )
+}
+
+biv_albi <- get_biv("ALBI_Kat")
+biv_usia <- get_biv("Usia_Kat")
+biv_bclc <- get_biv("BCLC_Kat")
+biv_ctp  <- get_biv("CTP_Kat")
+biv_ecog <- get_biv("ECOG_Kat")
+biv_afp  <- get_biv("AFP_Kat")
+biv_pni  <- get_biv("PNI_Kat")
+biv_up7  <- get_biv("UpToSeven_Kat")
+biv_mcci <- get_biv("mCCI_Kat")
+biv_rdi  <- get_biv("RDI_Kat")
+
+# ==============================================================================
+# 7. KEPUTUSAN MULTIVARIAT KONDISIONAL (HANYA JIKA BIVARIAT SIGNIFIKAN p < 0,05)
+# ==============================================================================
+kandidat_sig <- hasil_bivariat %>%
+  filter(p_num < 0.05, Prop_Missing <= MAX_MISSING_MULTI) %>%
+  pull(Var_Col) %>% unique()
+
+# Lanjut ke multivariat hanya jika variabel utama (ALBI) signifikan (p < 0,05) dan ada >= 2 variabel signifikan
+RUN_MULTI <- isTRUE(biv_albi$p_num < 0.05) && (length(kandidat_sig) >= 2)
+
+if (RUN_MULTI) {
+  df_multi <- df %>%
+    select(y = all_of(ifelse(MODE_RR == "PD", "PD_Bin", "Respon_Bin")), all_of(kandidat_sig)) %>%
+    na.omit()
+  fit_multi <- glm(as.formula(paste("y ~", paste(kandidat_sig, collapse = " + "))),
+                   data = df_multi, family = binomial())
+  s_m  <- summary(fit_multi)$coefficients
+  ci_m <- suppressMessages(confint.default(fit_multi))
+  tabel_multivariat <- tibble(
+    Term_Raw = rownames(s_m),
+    Beta     = s_m[, "Estimate"],
+    SE       = s_m[, "Std. Error"],
+    aOR      = exp(s_m[, "Estimate"]),
+    CI_Low   = exp(ci_m[, 1]),
+    CI_High  = exp(ci_m[, 2]),
+    p_num    = s_m[, "Pr(>|z|)"]
+  ) %>%
+    filter(Term_Raw != "(Intercept)") %>%
+    mutate(
+      aOR_CI  = paste0(fmt_num(aOR, 2), " (", fmt_num(CI_Low, 2), "–", fmt_num(CI_High, 2), ")"),
+      p_value = fmt_p(p_num)
+    )
+} else {
+  tabel_multivariat <- NULL
+}
+
+# ==============================================================================
+# 8. ANALISIS SUBGRUP PER-PROTOCOL CT & MORTALITAS DINI (SEDERHANA 2x2)
+# ==============================================================================
+sens_malbi_itt  <- calc_bivar(df,    "mALBI_Kat", "mALBI 1–2a vs 2b–3 (ITT — Penyakit Terkontrol)",         mode = "DCR")
+sens_albi_pp    <- calc_bivar(df_pp, "ALBI_Kat",  "ALBI Derajat 1 vs 2–3 (Per-Protocol CT — Terkontrol)",   mode = "DCR")
+sens_malbi_pp   <- calc_bivar(df_pp, "mALBI_Kat", "mALBI 1–2a vs 2b–3 (Per-Protocol CT — Terkontrol)",       mode = "DCR")
+sens_albi_mort  <- calc_bivar(df,    "ALBI_Kat",  "ALBI Derajat 1 vs 2–3 (Mortalitas Dini / Tanpa CT)",     custom_outcome = "Meninggal_Dini_Bin")
+sens_malbi_mort <- calc_bivar(df,    "mALBI_Kat", "mALBI 1–2a vs 2b–3 (Mortalitas Dini / Tanpa CT)",        custom_outcome = "Meninggal_Dini_Bin")
+
+tabel_sensitivitas <- bind_rows(
+  sens_malbi_itt, sens_albi_pp, sens_malbi_pp, sens_albi_mort, sens_malbi_mort
+) %>%
+  transmute(
+    `Analisis Subgrup / Sensitivitas` = Variabel,
+    n                                 = n_valid,
+    `Kejadian (Kelompok Uji)`         = Teks_Exp,
+    `Kejadian (Referensi)`            = Teks_Ref,
+    `RR (IK 95%)`                     = RR_CI,
+    `Nilai p`                         = p_value,
+    `Metode Uji`                      = Uji
+  )
+
+rrr_albi_mort  <- fmt_num((1 - sens_albi_mort$RR) * 100, 0)
+rrr_malbi_mort <- fmt_num((1 - sens_malbi_mort$RR) * 100, 0)
+
+# Label arah luaran dinamis untuk judul & narasi
+label_target_id <- ifelse(MODE_RR == "PD", "penyakit progresif", "penyakit terkontrol")
+label_target_en <- ifelse(MODE_RR == "PD", "progressive disease", "disease control")
+```
+
+# ABSTRAK {.unnumbered}
+
+Karsinoma sel hati (KSH) sebagian besar terdiagnosis pada stadium menengah hingga lanjut sehingga terapi sistemik lini pertama seperti lenvatinib menjadi pilihan utama. Respon klinis terhadap lenvatinib sangat bervariasi dan diduga dipengaruhi cadangan fungsional hati. Penelitian ini bertujuan mengevaluasi hubungan skor Albumin-Bilirubin (ALBI) pra-terapi terhadap respon radiologis terapi lenvatinib dalam rentang 12–16 minggu pertama pada pasien KSH yang tidak dapat direseksi di RSUP Prof. dr. I.G.N.G. Ngoerah Denpasar.
+
+Penelitian kohort retrospektif dilakukan terhadap pasien KSH tidak dapat direseksi berusia $\ge 18$ tahun yang memulai terapi lenvatinib periode 1 Januari 2023 hingga 31 Desember 2025. Penilaian respon radiologis mengikuti kriteria mRECIST pada minggu ke-12 hingga ke-16 dengan pendekatan *intention-to-treat* (ITT), yakni penyakit terkontrol (CR/PR/SD) dibandingkan penyakit progresif (PD atau meninggal sebelum evaluasi CT). Analisis bivariat dilakukan menggunakan tabel kontingensi 2×2 dengan uji *Chi-square* atau *Fisher exact* beserta perhitungan *Relative Risk* (RR) dan interval kepercayaan (IK) 95%.
+
+Dari `r n_final` subjek yang memenuhi kriteria (`r n_albi1` ALBI Derajat 1 dan `r n_albi23` ALBI Derajat 2–3), penyakit terkontrol tercapai pada `r n_ctrl_tot` subjek (`r pct_ctrl_tot`%). Pada kelompok `r biv_albi$exp`, proporsi `r label_target_id` adalah `r biv_albi$teks_exp` dibandingkan `r biv_albi$teks_ref` pada kelompok `r biv_albi$ref` (RR `r biv_albi$rr`; IK 95% `r biv_albi$lo`–`r biv_albi$hi`; $p = `r biv_albi$p`\$).
+
+`r if (!RUN_MULTI) paste0("Karena analisis bivariat pada skor ALBI tidak mencapai kemaknaan statistik (p > 0,05), analisis tidak dilanjutkan ke pemodelan multivariat.") else paste0("Analisis dilanjutkan ke regresi logistik biner multivariat pada variabel signifikan.")` `r if (biv_up7$p_num < 0.05) paste0("Di antara variabel perancu, beban tumor sesuai kriteria Up-to-Seven (≤ 7) menunjukkan hubungan bermakna dengan respon dini (RR ", biv_up7$rr, "; IK 95% ", biv_up7$lo, "–", biv_up7$hi, "; p = ", biv_up7$p, ").") else paste0("Tidak terdapat variabel perancu yang mencapai kemaknaan statistik pada analisis bivariat, meskipun beban tumor sesuai kriteria Up-to-Seven (≤ 7) memperlihatkan kecenderungan respon lebih baik (RR ", biv_up7$rr, "; p = ", biv_up7$p, ").")`
+
+
+Hubungan bermakna antara skor ALBI pra-terapi dengan respon radiologis dini terapi lenvatinib belum dapat dibuktikan secara statistik pada kohort ini, sedangkan faktor beban tumor tampak lebih berperan terhadap kontrol penyakit dini. Evaluasi lanjutan dengan sampel lebih besar dan pemantauan kesintasan jangka panjang diperlukan.
+
+**Kata kunci:** keganasan hati, fungsi hati, *tyrosine kinase inhibitor*, *modified* RECIST, *Up-to-Seven*
+
+# ABSTRACT {.unnumbered}
+
+Hepatocellular carcinoma (HCC) is predominantly diagnosed at intermediate-to-advanced stages, making first-line systemic therapy such as lenvatinib the mainstay of treatment. Clinical response to lenvatinib varies substantially and is influenced by residual hepatic reserve. This study aimed to evaluate the association between pretreatment Albumin-Bilirubin (ALBI) score and radiological response to lenvatinib within the first 12–16 weeks among patients with unresectable HCC at Prof. dr. I.G.N.G. Ngoerah Hospital, Denpasar.
+
+A retrospective cohort study was conducted on unresectable HCC patients aged $\ge 18$ years initiating lenvatinib between January 1, 2023 and December 31, 2025. Radiological response was evaluated using mRECIST criteria at 12–16 weeks under an intention-to-treat (ITT) approach, comparing disease control (CR/PR/SD) versus progressive disease (PD or death prior to CT evaluation). Bivariate associations were analysed using 2×2 contingency tables with Chi-square or Fisher's exact tests and Relative Risk (RR) with 95% confidence intervals (CI).
+
+Among `r n_final` eligible subjects (`r n_albi1` ALBI Grade 1 and `r n_albi23` ALBI Grade 2–3), disease control was achieved in `r n_ctrl_tot` patients (`r gsub(",", ".", pct_ctrl_tot)`%). The rate of `r label_target_en` was `r gsub(",", ".", biv_albi$teks_exp)` in `r gsub(",", ".", biv_albi$exp)` versus `r gsub(",", ".", biv_albi$teks_ref)` in `r gsub(",", ".", biv_albi$ref)` (RR `r gsub(",", ".", biv_albi$rr)`; 95% CI `r gsub(",", ".", biv_albi$lo)`–`r gsub(",", ".", biv_albi$hi)`; $p = `r gsub(",", ".", biv_albi$p)`$). `r if (!RUN_MULTI) "Since pretreatment ALBI score did not reach statistical significance in bivariate analysis ($p > 0.05$), multivariate logistic regression was not performed." else "Significant variables were subsequently entered into multivariate logistic regression."`
+
+
+A statistically significant association between pretreatment ALBI score and early 12–16 week radiological response to lenvatinib could not be demonstrated in this cohort, whereas tumor burden appeared more influential. Larger prospective studies incorporating long-term survival outcomes are warranted.
+
+**Key words:** liver malignancy, hepatic reserve, tyrosine kinase inhibitor, modified RECIST, Up-to-Seven
+
+```{r}
+#| label: audit-header
+#| eval: !expr SHOW_AUDIT
+#| results: asis
+#| echo: false
+cat("\n# AUDIT DATA & REFERENSI (NONAKTIFKAN `SHOW_AUDIT` SAAT FINAL) {.unnumbered}\n")
+```
+
+```{r}
+#| label: audit-data
+#| eval: !expr SHOW_AUDIT
+#| tbl-cap: "Audit Kelengkapan Data dan Verifikasi Kalkulasi pada Sampel Teranalisis"
+#| echo: false
+#| warning: false
+
+cek_var <- c(
+  "Usia_Num", "Jenis_Kelamin", "BCLC_Detail", "BCLC_Kat", "Etiologi_Kat", "CTP_Kat", "ECOG_Kat",
+  "Albumin_gdL", "Bilirubin_mgdL", "Skor_ALBI", "AFP_ng_Num", "PIVKA_Num",
+  "Skor_PNI", "UpToSeven_Kat", "mCCI_Num", "RDI_12m", "Respon_Kat", "Creatinin_Num"
+)
+
+audit_tbl <- tibble(
+  Variabel      = cek_var,
+  `Terisi (n)`  = sapply(cek_var, function(v) sum(!is.na(df[[v]]))),
+  `Missing (n)` = sapply(cek_var, function(v) sum(is.na(df[[v]]))),
+  `Missing (%)` = paste0(fmt_num(100 * `Missing (n)` / nrow(df), 1), "%")
+)
+
+kable(audit_tbl, format = "markdown")
+
+diff_albi  <- sum(abs(df$Skor_ALBI_Calc - df$ALBI_Sheet) > 0.05, na.rm = TRUE)
+diff_pni   <- sum(abs(df$Skor_PNI_Calc - df$PNI_Sheet) > 0.2, na.rm = TRUE)
+diff_rdi   <- sum(abs(df$RDI_Calc - df$RDI_Sheet) > 1.0, na.rm = TRUE)
+mcci_min   <- suppressWarnings(min(df$mCCI_Num, na.rm = TRUE))
+mcci_max   <- suppressWarnings(max(df$mCCI_Num, na.rm = TRUE))
+n_mcci_gt5 <- sum(df$mCCI_Num > 5, na.rm = TRUE)
+```
+
+```{r}
+#| label: audit-ringkasan-text
+#| eval: !expr SHOW_AUDIT
+#| results: asis
+#| echo: false
+cat(paste0(
+  "1. Status keputusan riwayat terapi sebelumnya: ", ket_prior_tx, ".\n",
+  "2. Validasi formula R terhadap sheet: selisih bermakna ALBI (> 0,05) = ", diff_albi,
+  ", PNI (> 0,2) = ", diff_pni, ", RDI (> 1%) = ", diff_rdi, ".\n",
+  "3. Validasi skor mCCI: rentang terukur ", fmt_num(mcci_min, 0), "–", fmt_num(mcci_max, 0),
+  " (jumlah pasien dengan skor > 5 = ", n_mcci_gt5, ").\n",
+  "4. Status multivariat: ", ifelse(RUN_MULTI, "DIJALANKAN", "TIDAK DIJALANKAN (ALBI p > 0,05 pada bivariat)"), ".\n"
+))
+```
+
+```{r}
+#| label: audit-mrecist
+#| tbl-cap: "Pemetaan Nilai Mentah MRECIST_HASIL ke Kategori Luaran ITT."
+#| echo: false
+#| eval: !expr SHOW_AUDIT
+
+df %>%
+  count(MRECIST_Raw = ifelse(mRECIST_Raw == "", "(Kosong)", mRECIST_Raw), Respon_Detail, Respon_Kat) %>%
+  arrange(desc(n)) %>%
+  kable(format = "markdown")
+```
+
+```{r}
+#| label: audit-rm-bermasalah
+#| eval: !expr SHOW_AUDIT
+#| tbl-cap: "Daftar Nomor RM dengan Data Kosong atau Selisih Formula untuk Verifikasi Rekam Medis"
+#| echo: false
+#| warning: false
+
+rm_anomali <- df %>%
+  mutate(
+    Masalah = paste(
+      ifelse(is.na(BCLC_Detail), paste0("BCLC kosong/tidak baku (", coalesce(BCLC_STADIUM, "NA"), ")"), ""),
+      ifelse(is.na(RDI_12m), "RDI kosong", ""),
+      ifelse(is.na(Creatinin_Num), "Kreatinin kosong", ""),
+      ifelse(!is.na(Skor_ALBI_Calc) & !is.na(ALBI_Sheet) & abs(Skor_ALBI_Calc - ALBI_Sheet) > 0.05,
+             paste0("Selisih ALBI (R=", fmt_num(Skor_ALBI_Calc), " vs Sheet=", fmt_num(ALBI_Sheet), ")"), ""),
+      ifelse(!is.na(Skor_PNI_Calc) & !is.na(PNI_Sheet) & abs(Skor_PNI_Calc - PNI_Sheet) > 0.2,
+             paste0("Selisih PNI (R=", fmt_num(Skor_PNI_Calc), " vs Sheet=", fmt_num(PNI_Sheet), ")"), ""),
+      sep = "; "
+    ),
+    Masalah = gsub("^(;\\s*)+|(;\\s*)+$", "", gsub("(;\\s*){2,}", "; ", Masalah))
+  ) %>%
+  filter(Masalah != "") %>%
+  select(NO, RM, NAMA_INISIAL, Masalah)
+
+if (nrow(rm_anomali) > 0) {
+  kable(rm_anomali, format = "markdown")
+} else {
+  cat("*Tidak ditemukan anomali atau selisih formula pada variabel inti.*\n")
+}
+```
+
+```{r}
+#| label: audit-bib
+#| eval: !expr SHOW_AUDIT
+#| results: asis
+#| echo: false
+#| warning: false
+
+if (file.exists(BIB_FILE)) {
+  bib_lines <- readLines(BIB_FILE, warn = FALSE)
+  bib_txt   <- paste(bib_lines, collapse = "\n")
+  entries   <- strsplit(bib_txt, "(?=@[a-zA-Z]+\\{)", perl = TRUE)[[1]]
+  entries   <- entries[grepl("^@[a-zA-Z]+\\{", entries)]
+
+  bib_df <- tibble(
+    Key   = sub("^@[a-zA-Z]+\\{([^,]+),.*$", "\\1", entries),
+    Year  = suppressWarnings(as.integer(str_match(entries, "year\\s*=\\s*\\{?(\\d{4})\\}?")[, 2])),
+    Title = str_squish(gsub("[\\{\\}]", "", str_match(entries, "title\\s*=\\s*\\{([^\\n]+)\\}")[, 2]))
+  ) %>%
+    mutate(
+      Status_10Th = case_when(
+        is.na(Year)                ~ "Tanpa Tahun",
+        Year >= (TAHUN_TESIS - 10) ~ "Mutakhir (<= 10 tahun)",
+        TRUE                       ~ "Lebih dari 10 tahun (Cek apakah klasik)"
+      ),
+      Duplikat_Judul = duplicated(tolower(Title)) | duplicated(tolower(Title), fromLast = TRUE)
+    )
+
+  ringkas_bib <- bib_df %>%
+    count(`Kategori Kemutakhiran` = Status_10Th, name = "Jumlah (n)") %>%
+    mutate(`Persentase (%)` = fmt_num(100 * `Jumlah (n)` / sum(`Jumlah (n)`), 1))
+
+  cat("\n**Ringkasan Kemutakhiran Pustaka (2016–2026)**\n\n")
+  print(kable(ringkas_bib, format = "markdown"))
+
+  bib_flag <- bib_df %>%
+    filter(Status_10Th != "Mutakhir (<= 10 tahun)" | Duplikat_Judul) %>%
+    select(Key, Year, Status_10Th, Duplikat_Judul)
+
+  if (nrow(bib_flag) > 0) {
+    cat("\n\n**Daftar Kunci BibTeX Berusia > 10 Tahun, Tanpa Tahun, atau Duplikat**\n\n")
+    print(kable(bib_flag, format = "markdown"))
+  }
+} else {
+  cat(paste0("\n*File BibTeX tidak ditemukan di folder kerja: `", BIB_FILE, "`*\n"))
+}
+```
+
+# HASIL PENELITIAN DAN PEMBAHASAN
+
+## Hasil Penelitian
+
+### Alur seleksi sampel dan karakteristik subjek penelitian
+
+Penelitian ini mengevaluasi data rekam medis elektronik pasien karsinoma sel hati (KSH) yang menerima terapi sistemik lenvatinib di RSUP Prof. dr. I.G.N.G. Ngoerah Denpasar periode 1 Januari 2023 sampai dengan 31 Desember 2025. Dari `r n_terjangkau` pasien dalam populasi terjangkau, sebanyak `r n_final` subjek memenuhi kriteria eligibilitas dan diikutsertakan dalam analisis akhir (`r ket_prior_tx`), terdiri atas `r n_albi1` pasien pada kelompok ALBI Derajat 1 dan `r n_albi23` pasien pada kelompok ALBI Derajat 2–3 (@fig-alur).
+
+```{r}
+#| label: fig-alur
+#| fig-cap: "Diagram alur seleksi sampel penelitian berdasarkan skor ALBI pra-terapi dan luaran respon radiologis mRECIST 12–16 minggu (pendekatan ITT)"
+#| echo: false
+#| warning: false
+#| out-width: "100%"
+#| fig-align: "center"
+
+excl_lines <- c(
+  if (n_ex_no_lenva > 0) paste0("Belum menerima lenvatinib (n = ", n_ex_no_lenva, ")"),
+  paste0("Usia < 18 tahun / NA (n = ", n_ex_usia, ")"),
+  paste0("Riwayat transplantasi hati (n = ", n_ex_trans, ")"),
+  paste0("Data ALBI tidak tersedia (n = ", n_ex_albi_na, ")"),
+  paste0("Riwayat TACE/Reseksi/Ablasi (n = ", n_ex_prior_used, ")")
+)
+excl_txt <- paste0("Dieksklusi:\\n", paste0(seq_along(excl_lines), ". ", excl_lines, collapse = "\\n"))
+
+alur_dot <- paste0(
+  "digraph alur {
+    graph [splines=ortho, nodesep=0.35, ranksep=0.35, pad=0.35, margin=0.25]
+    node [shape=box, fontname=Arial, fontsize=11, style=filled, fillcolor=white, color=black, margin='0.18,0.10']
+    edge [color=black, arrowhead=open]
+
+    Pop [label='Populasi Terjangkau KSH dengan Lenvatinib\\n(n = ", n_terjangkau, ")']
+    Excl [label='", excl_txt, "']
+    Final [label='Sampel Akhir Dianalisis (ITT)\\n(n = ", n_final, ")']
+    A1 [label='ALBI Derajat 1 (<= -2,60)\\n(n = ", n_albi1, ")']
+    A23 [label='ALBI Derajat 2–3 (> -2,60)\\n(n = ", n_albi23, ")']
+    R1P [label='Penyakit Terkontrol\\n(CR/PR/SD: n = ", n_albi1_ctrl, ")']
+    R1N [label='Penyakit Progresif\\n(PD/ITT: n = ", n_albi1_pd, ")']
+    R2P [label='Penyakit Terkontrol\\n(CR/PR/SD: n = ", n_albi23_ctrl, ")']
+    R2N [label='Penyakit Progresif\\n(PD/ITT: n = ", n_albi23_pd, ")']
+
+    Pop -> Excl
+    Pop -> Final
+    Final -> A1
+    Final -> A23
+    A1 -> R1P
+    A1 -> R1N
+    A23 -> R2P
+    A23 -> R2N
+
+    {rank=same; Pop Excl}
+  }"
+)
+
+alur_graph    <- grViz(alur_dot)
+path_alur_png <- file.path(DIR_FIG_EXPORT, "Gambar5_1_Alur_Penelitian.png")
+
+if (requireNamespace("DiagrammeRsvg", quietly = TRUE) && requireNamespace("rsvg", quietly = TRUE)) {
+  alur_svg <- DiagrammeRsvg::export_svg(alur_graph)
+  rsvg::rsvg_png(charToRaw(alur_svg), file = path_alur_png, width = 2400)
+  knitr::include_graphics(path_alur_png)
+} else {
+  alur_graph
+}
+```
+
+Uji normalitas Shapiro–Wilk menunjukkan bahwa variabel usia ($p = `r fmt_p(p_shapiro_usia)`$) dan PNI ($p = `r fmt_p(p_shapiro_pni)`$) berdistribusi normal sehingga disajikan dalam bentuk rerata $\pm$ simpang baku (SB), sedangkan albumin, bilirubin total, skor ALBI ($p = `r fmt_p(p_shapiro_albi)`$), AFP, PIVKA-II, kreatinin serum, dan RDI tidak berdistribusi normal sehingga disajikan dalam bentuk median (rentang interkuartil/IQR). Karakteristik dasar subjek penelitian secara keseluruhan maupun berdasarkan kelompok luaran disajikan pada @tbl-karakteristik.
+
+```{r}
+#| label: tbl-karakteristik
+#| tbl-cap: "Karakteristik Subjek Penelitian Berdasarkan Respon Terapi Lenvatinib 12–16 Minggu"
+#| echo: false
+#| warning: false
+#| message: false
+
+fmt_num_grp <- function(x, is_normal) {
+  xc <- x[!is.na(x)]
+  if (length(xc) == 0) return("-")
+  if (is_normal) {
+    paste0(fmt_num(mean(xc), 2), " ± ", fmt_num(sd(xc), 2))
+  } else {
+    q <- quantile(xc, probs = c(0.25, 0.50, 0.75))
+    paste0(fmt_num(q[2], 2), " (", fmt_num(q[1], 2), "–", fmt_num(q[3], 2), ")")
+  }
+}
+
+baris_num_strat <- function(data, col_name, label) {
+  x_all <- data[[col_name]]
+  xc    <- x_all[!is.na(x_all)]
+  is_norm <- if (length(xc) >= 3 && length(xc) <= 5000 && length(unique(xc)) > 1) {
+    shapiro.test(xc)$p.value >= 0.05
+  } else {
+    FALSE
+  }
+  x1 <- data[[col_name]][data$Respon_Bin == 1]
+  x0 <- data[[col_name]][data$Respon_Bin == 0]
+
+  p_val <- NA_real_; sup <- ""
+  if (sum(!is.na(x1)) >= 2 && sum(!is.na(x0)) >= 2) {
+    if (is_norm) {
+      p_val <- t.test(x1, x0)$p.value; sup <- "a"
+    } else {
+      p_val <- suppressWarnings(wilcox.test(x1, x0)$p.value); sup <- "b"
+    }
+  }
+  jenis_stat <- ifelse(is_norm, "rerata ± SB", "median (IQR)")
+  tibble(
+    Karakteristik = paste0(label, ", ", jenis_stat),
+    Total         = fmt_num_grp(x_all, is_norm),
+    Terkontrol    = fmt_num_grp(x1, is_norm),
+    Progresif     = fmt_num_grp(x0, is_norm),
+    `Nilai p`     = ifelse(is.na(p_val), "-", paste0(fmt_p(p_val), sup))
+  )
+}
+
+baris_kat_strat <- function(data, col_name, label, rev_order = TRUE) {
+  d_sub <- data %>% select(x = all_of(col_name), y = Respon_Bin) %>% filter(!is.na(x))
+  if (nrow(d_sub) == 0) return(NULL)
+  lvls <- if (is.factor(d_sub$x)) levels(d_sub$x) else sort(unique(d_sub$x))
+  if (rev_order && length(lvls) == 2) lvls <- rev(lvls)
+
+  tab_all <- table(factor(d_sub$x, levels = lvls))
+  tab_1   <- table(factor(d_sub$x[d_sub$y == 1], levels = lvls))
+  tab_0   <- table(factor(d_sub$x[d_sub$y == 0], levels = lvls))
+
+  mat <- rbind(tab_1, tab_0)
+  mat_nz <- mat[, colSums(mat) > 0, drop = FALSE]
+  p_txt <- "-"
+  if (ncol(mat_nz) >= 2 && nrow(mat_nz) >= 2) {
+    chi_o <- suppressWarnings(chisq.test(mat_nz, correct = FALSE))
+    if (any(chi_o$expected < 5)) {
+      p_txt <- paste0(fmt_p(fisher.test(mat_nz)$p.value), "c")
+    } else {
+      p_txt <- paste0(fmt_p(chi_o$p.value), "d")
+    }
+  }
+
+  n_tot <- sum(tab_all); n1 <- sum(tab_1); n0 <- sum(tab_0)
+  rows <- tibble(
+    Karakteristik = paste0("   ", lvls),
+    Total         = paste0(as.integer(tab_all), " (", fmt_num(100 * as.integer(tab_all) / n_tot, 1), ")"),
+    Terkontrol    = paste0(as.integer(tab_1),   " (", fmt_num(100 * as.integer(tab_1)   / n1,    1), ")"),
+    Progresif     = paste0(as.integer(tab_0),   " (", fmt_num(100 * as.integer(tab_0)   / n0,    1), ")"),
+    `Nilai p`     = ""
+  )
+  rows$`Nilai p`[1] <- p_txt
+
+  bind_rows(
+    tibble(Karakteristik = paste0("**", label, ", n (%)**"), Total = "", Terkontrol = "", Progresif = "", `Nilai p` = ""),
+    rows
+  )
+}
+
+tabel_5_1 <- bind_rows(
+  baris_num_strat(df, "Usia_Num",       "Usia saat diagnosis (tahun)"),
+  baris_kat_strat(df, "Usia_Kat",       "Kategori usia"),
+  baris_kat_strat(df, "Jenis_Kelamin",  "Jenis kelamin"),
+  baris_kat_strat(df, "BCLC_Detail",    "Stadium BCLC (rinci)", rev_order = FALSE),
+  baris_kat_strat(df, "BCLC_Kat",       "Kategori stadium BCLC"),
+  baris_kat_strat(df, "Etiologi_Kat",   "Etiologi KSH"),
+  baris_kat_strat(df, "CTP_Kat",        "Skor Child-Pugh (CTP)"),
+  baris_kat_strat(df, "ECOG_Kat",       "Status performa ECOG"),
+  baris_num_strat(df, "Creatinin_Num",  "Kreatinin serum (mg/dL)"),
+  baris_num_strat(df, "Albumin_gdL",    "Albumin serum (g/dL)"),
+  baris_num_strat(df, "Bilirubin_mgdL", "Bilirubin total (mg/dL)"),
+  baris_num_strat(df, "Skor_ALBI",      "Skor ALBI pra-terapi"),
+  baris_kat_strat(df, "ALBI_Grade",     "Derajat ALBI (1 / 2 / 3)", rev_order = FALSE),
+  baris_kat_strat(df, "ALBI_Kat",       "Kategori skor ALBI"),
+  baris_num_strat(df, "AFP_ng_Num",     "Kadar AFP pra-terapi (ng/mL)"),
+  baris_kat_strat(df, "AFP_Kat",        "Kategori AFP"),
+  baris_num_strat(df, "PIVKA_Num",      "Kadar PIVKA-II pra-terapi (mAU/mL)"),
+  baris_num_strat(df, "Skor_PNI",       "Prognostic Nutritional Index (PNI)"),
+  baris_kat_strat(df, "PNI_Kat",        "Kategori PNI"),
+  baris_kat_strat(df, "UpToSeven_Kat",  "Kriteria Up-to-Seven"),
+  baris_kat_strat(df, "mCCI_Kat",       "Kategori mCCI"),
+  baris_num_strat(df, "RDI_12m",        "Relative Dose Intensity 12 minggu (%)"),
+  baris_kat_strat(df, "RDI_Kat",        "Kategori RDI 12 minggu")
+)
+
+names(tabel_5_1) <- c(
+  "Karakteristik",
+  paste0("Total (n = ", n_final, ")"),
+  paste0("Penyakit Terkontrol (n = ", n_ctrl_tot, ")"),
+  paste0("Penyakit Progresif (n = ", n_pd_tot, ")"),
+  "Nilai p"
+)
+
+kable(tabel_5_1, format = "markdown")
+```
+
+Keterangan: SB = simpang baku; IQR = rentang interkuartil; ^a^ uji t tidak berpasangan; ^b^ uji Mann–Whitney; ^c^ uji Fisher exact; ^d^ uji Chi-square.
+
+### Distribusi respon radiologis terapi lenvatinib 12–16 minggu
+
+Distribusi respon terapi berdasarkan kriteria mRECIST dengan pendekatan *intention-to-treat* (ITT) disajikan pada \@tbl-respon. Penyakit terkontrol dicapai oleh `r n_ctrl_tot` subjek (`r pct_ctrl_tot`%), sedangkan `r n_pd_tot` subjek (`r pct_pd_tot`%) mengalami penyakit progresif, termasuk `r n_itt_pd` subjek (`r pct_itt_pd`%) yang meninggal atau mengalami perburukan klinis sebelum sempat menjalani evaluasi CT scan. Pada analisis *per-protocol* yang hanya mencakup `r n_pp` subjek dengan evaluasi CT scan lengkap, proporsi penyakit terkontrol (DCR) sebesar `r pct_dcr_pp`% (`r n_ctrl_tot`/`r n_pp`) dengan *objective response rate* (ORR) sebesar `r pct_orr_pp`% (`r n_orr_tot`/`r n_pp`).
+
+```{r}
+#| label: tbl-respon
+#| tbl-cap: "Distribusi Respon Radiologis Terapi Lenvatinib 12–16 Minggu Berdasarkan Kriteria mRECIST (Pendekatan ITT)"
+#| echo: false
+#| warning: false
+
+urutan_mrecist <- c(
+  "Complete Response (CR)",
+  "Partial Response (PR)",
+  "Stable Disease (SD)",
+  "Progressive Disease (CT Evaluasi)",
+  "Meninggal / Tanpa CT (ITT)"
+)
+
+tab_resp_detail <- df %>%
+  mutate(Respon_Detail = factor(Respon_Detail, levels = urutan_mrecist)) %>%
+  count(Respon_Detail, .drop = FALSE) %>%
+  mutate(Persen = fmt_num(100 * n / n_final, 1))
+
+tabel_5_2 <- bind_rows(
+  tibble(`Kategori Respon Terapi` = "**Penyakit Terkontrol**", n = n_ctrl_tot, `%` = pct_ctrl_tot),
+  tab_resp_detail %>%
+    filter(Respon_Detail %in% urutan_mrecist[1:3]) %>%
+    transmute(`Kategori Respon Terapi` = paste0("   ", as.character(Respon_Detail)), n = n, `%` = Persen),
+  tibble(`Kategori Respon Terapi` = "**Penyakit Progresif**", n = n_pd_tot, `%` = pct_pd_tot),
+  tab_resp_detail %>%
+    filter(Respon_Detail %in% urutan_mrecist[4:5]) %>%
+    transmute(`Kategori Respon Terapi` = paste0("   ", as.character(Respon_Detail)), n = n, `%` = Persen),
+  tibble(`Kategori Respon Terapi` = "**Total**", n = n_final, `%` = "100,0")
+)
+
+kable(tabel_5_2, format = "markdown")
+```
+
+### Analisis bivariat hubungan skor ALBI dan variabel perancu terhadap respon terapi
+
+Evaluasi hipotesis utama dilakukan menggunakan tabel silang 2×2 antara kategori skor ALBI pra-terapi dengan respon radiologis mRECIST 12–16 minggu (\@tbl-bivariat-albi; \@fig-proporsi-albi). Pada kelompok `r biv_albi$exp`, `r label_target_id` tercapai pada `r biv_albi$teks_exp`, sedangkan pada kelompok `r biv_albi$ref` tercapai pada `r biv_albi$teks_ref`. Uji `r biv_albi$uji` menghasilkan *Relative Risk* (RR) sebesar `r biv_albi$rr` (IK 95% `r biv_albi$lo`–`r biv_albi$hi`; $p = `r biv_albi$p`$).
+
+```{r}
+#| label: tbl-bivariat-albi
+#| tbl-cap: "Tabel Silang 2×2 Hubungan Skor ALBI Pra-Terapi terhadap Respon Radiologis Terapi Lenvatinib 12–16 Minggu"
+#| echo: false
+#| warning: false
+
+r_albi <- hasil_bivariat %>% filter(Var_Col == "ALBI_Kat")
+
+if (MODE_RR == "PD") {
+  col1_hdr <- "Penyakit Progresif, n (%)"
+  col2_hdr <- "Penyakit Terkontrol, n (%)"
+} else {
+  col1_hdr <- "Penyakit Terkontrol, n (%)"
+  col2_hdr <- "Penyakit Progresif, n (%)"
+}
+
+tab_2x2_albi <- tibble(
+  `Kategori Skor ALBI` = c(r_albi$Exp_Lvl, r_albi$Ref_Lvl, "**Total**"),
+  Col1 = c(
+    paste0(r_albi$a, " (", fmt_num(100 * r_albi$a / r_albi$n_exp, 1), "%)"),
+    paste0(r_albi$c, " (", fmt_num(100 * r_albi$c / r_albi$n_ref, 1), "%)"),
+    paste0(r_albi$a + r_albi$c, " (", fmt_num(100 * (r_albi$a + r_albi$c) / r_albi$n_valid, 1), "%)")
+  ),
+  Col2 = c(
+    paste0(r_albi$b, " (", fmt_num(100 * r_albi$b / r_albi$n_exp, 1), "%)"),
+    paste0(r_albi$d, " (", fmt_num(100 * r_albi$d / r_albi$n_ref, 1), "%)"),
+    paste0(r_albi$b + r_albi$d, " (", fmt_num(100 * (r_albi$b + r_albi$d) / r_albi$n_valid, 1), "%)")
+  ),
+  `Total, n (%)` = c(
+    paste0(r_albi$n_exp, " (100,0%)"),
+    paste0(r_albi$n_ref, " (100,0%)"),
+    paste0(r_albi$n_valid, " (100,0%)")
+  ),
+  `RR (IK 95%)` = c(r_albi$RR_CI, "1,00 (Ref.)", ""),
+  `Nilai p`     = c(paste0(r_albi$p_value, " (", r_albi$Uji, ")"), "", "")
+)
+names(tab_2x2_albi)[2:3] <- c(col1_hdr, col2_hdr)
+
+kable(tab_2x2_albi, format = "markdown")
+```
+
+Keterangan: RR = relative risk untuk kejadian `r label_target_id` (baris pertama sebagai kelompok uji terhadap baris kedua sebagai referensi).
+
+```{r}
+#| label: fig-proporsi-albi
+#| fig-cap: "Perbandingan proporsi penyakit terkontrol dan penyakit progresif berdasarkan kategori skor ALBI pra-terapi"
+#| echo: false
+#| warning: false
+#| fig-width: 7
+#| fig-height: 4.5
+
+p_bar_albi <- df %>%
+  mutate(
+    ALBI_Plot = factor(
+      ifelse(Skor_ALBI <= -2.60, "ALBI Derajat 1\n(≤ -2,60)", "ALBI Derajat 2–3\n(> -2,60)"),
+      levels = c("ALBI Derajat 1\n(≤ -2,60)", "ALBI Derajat 2–3\n(> -2,60)")
+    ),
+    Respon_Plot = factor(Respon_Kat, levels = c("Penyakit Progresif", "Penyakit Terkontrol"))
+  ) %>%
+  count(ALBI_Plot, Respon_Plot) %>%
+  group_by(ALBI_Plot) %>%
+  mutate(pct = 100 * n / sum(n)) %>%
+  ggplot(aes(x = ALBI_Plot, y = pct, fill = Respon_Plot)) +
+  geom_col(position = "stack", width = 0.52) +
+  geom_text(aes(label = paste0(n, " (", fmt_num(pct, 1), "%)")),
+            position = position_stack(vjust = 0.5), color = "white", fontface = "bold", size = 3.8) +
+  scale_fill_manual(values = c("Penyakit Progresif" = "#c0392b", "Penyakit Terkontrol" = "#2980b9")) +
+  labs(x = "Kategori Skor ALBI Pra-Terapi", y = "Persentase (%)", fill = "Respon Terapi (mRECIST)") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top")
+
+p_bar_albi
+```
+
+Analisis bivariat terhadap variabel perancu dalam format tabel kontingensi 2×2 disajikan pada @tbl-bivariat-perancu. `r if (!RUN_MULTI) paste0("Mengingat analisis bivariat pada variabel independen utama (skor ALBI pra-terapi, p = ", biv_albi$p, ") tidak menunjukkan hubungan yang bermakna secara statistik (p > 0,05), analisis tidak dilanjutkan ke pemodelan regresi logistik multivariat.") else paste0("Variabel yang bermakna secara statistik pada uji bivariat (p < 0,05) selanjutnya diuji pada analisis multivariat.")`
+
+```{r}
+#| label: tbl-bivariat-perancu
+#| tbl-cap: "Hasil Analisis Bivariat Tabel 2×2 Variabel Perancu terhadap Respon Radiologis Terapi Lenvatinib 12–16 Minggu"
+#| echo: false
+#| warning: false
+#| message: false
+
+biv_perancu <- hasil_bivariat %>% filter(Var_Col != "ALBI_Kat")
+
+rows_2x2_perancu <- bind_rows(lapply(seq_len(nrow(biv_perancu)), function(i) {
+  r <- biv_perancu[i, ]
+  bind_rows(
+    tibble(
+      `Variabel & Kategori` = paste0("**", r$Variabel, "** (n = ", r$n_valid, ")"),
+      Col1 = "", Col2 = "", `Total (n)` = "", `RR (IK 95%)` = "", `Nilai p` = "", `Metode Uji` = ""
+    ),
+    tibble(
+      `Variabel & Kategori` = paste0("   ", r$Exp_Lvl),
+      Col1 = paste0(r$a, " (", fmt_num(100 * r$a / r$n_exp, 1), "%)"),
+      Col2 = paste0(r$b, " (", fmt_num(100 * r$b / r$n_exp, 1), "%)"),
+      `Total (n)` = as.character(r$n_exp),
+      `RR (IK 95%)` = r$RR_CI,
+      `Nilai p` = r$p_value,
+      `Metode Uji` = r$Uji
+    ),
+    tibble(
+      `Variabel & Kategori` = paste0("   ", r$Ref_Lvl),
+      Col1 = paste0(r$c, " (", fmt_num(100 * r$c / r$n_ref, 1), "%)"),
+      Col2 = paste0(r$d, " (", fmt_num(100 * r$d / r$n_ref, 1), "%)"),
+      `Total (n)` = as.character(r$n_ref),
+      `RR (IK 95%)` = "1,00 (Ref.)",
+      `Nilai p` = "",
+      `Metode Uji` = ""
+    )
+  )
+}))
+names(rows_2x2_perancu)[2:3] <- c(col1_hdr, col2_hdr)
+
+kable(rows_2x2_perancu, format = "markdown")
+```
+
+Keterangan: RR = relative risk untuk kejadian `r label_target_id`; PIVKA-II tidak dimasukkan ke uji inferensial karena kelengkapan data \< 10%.
+
+```{r}
+#| label: multi-header
+#| eval: !expr RUN_MULTI
+#| results: asis
+#| echo: false
+cat("\n### Analisis multivariat regresi logistik biner\n")
+```
+
+```{r}
+#| label: tbl-multivariat
+#| eval: !expr RUN_MULTI
+#| tbl-cap: "Hasil Analisis Regresi Logistik Biner Multivariat Prediktor Respon Terapi Lenvatinib 12–16 Minggu"
+#| echo: false
+#| warning: false
+
+tabel_multivariat %>%
+  transmute(
+    `Variabel Prediktor`   = Term_Raw,
+    `B`                    = fmt_num(Beta, 3),
+    `SE`                   = fmt_num(SE, 3),
+    `Adjusted OR (IK 95%)` = aOR_CI,
+    `Nilai p`              = p_value
+  ) %>%
+  kable(format = "markdown")
+```
+
+### Analisis subgrup per-protocol CT dan mortalitas dini
+
+Sebagai evaluasi tambahan, dilakukan perbandingan tabel 2×2 pada subgrup *per-protocol* pasien yang menyelesaikan evaluasi CT scan 12–16 minggu ($n = `r n_pp`$), luaran mortalitas dini atau perburukan klinis sebelum sempat menjalani evaluasi CT, serta stratifikasi *modified* ALBI (mALBI Derajat 1–2a $\le -2{,}27$ vs 2b–3 $> -2{,}27$) (@tbl-sensitivitas).
+
+```{r}
+#| label: tbl-sensitivitas
+#| tbl-cap: "Ringkasan Analisis Subgrup Per-Protocol CT, Mortalitas Dini, dan Stratifikasi mALBI"
+#| echo: false
+#| warning: false
+
+kable(tabel_sensitivitas, format = "markdown")
+```
+
+```{r}
+#| label: export-vector-figures
+#| include: false
+#| warning: false
+#| message: false
+
+if (requireNamespace("DiagrammeRsvg", quietly = TRUE)) {
+  alur_svg <- DiagrammeRsvg::export_svg(alur_graph)
+  writeLines(alur_svg, file.path(DIR_FIG_EXPORT, "Gambar5_1_Alur_Penelitian.svg"))
+  if (requireNamespace("rsvg", quietly = TRUE)) {
+    rsvg::rsvg_pdf(charToRaw(alur_svg), file.path(DIR_FIG_EXPORT, "Gambar5_1_Alur_Penelitian.pdf"))
+  }
+}
+
+ggsave(file.path(DIR_FIG_EXPORT, "Gambar5_2_Proporsi_ALBI_Respon.pdf"), p_bar_albi, width = 7, height = 4.5)
+```
+
+## Pembahasan
+
+### Karakteristik subjek dan profil respon terapi
+
+Penelitian ini menganalisis `r n_final` subjek karsinoma sel hati (KSH) yang tidak dapat direseksi dan menerima terapi sistemik lenvatinib di RSUP Prof. dr. I.G.N.G. Ngoerah Denpasar. Rerata usia subjek saat diagnosis adalah `r usia_mean_sd` tahun dengan dominasi jenis kelamin laki-laki sebesar `r pct_laki`% (`r n_laki`/`r n_final`) dan etiologi infeksi virus hepatitis sebesar `r pct_viral`% (`r n_viral`/`r n_final`). Profil demografis ini sejalan dengan epidemiologi KSH di kawasan Asia dan Indonesia yang umumnya muncul pada dekade kelima hingga keenam kehidupan, didominasi laki-laki akibat pengaruh hormon seks terhadap hepatokarsinogenesis, serta berlatar belakang infeksi virus hepatitis B dan C kronis [@forner_hepatocellular_2018; @wang_unique_2021; @bachtiar_perubahan_2022]. Apabila dibandingkan dengan kohort uji klinis fase III REFLECT maupun studi praktik nyata di Jepang, usia rerata subjek pada penelitian ini jauh lebih muda (`r usia_mean_1` tahun dibandingkan median 62–73 tahun di Jepang), yang mencerminkan perbedaan pola penularan hepatitis B vertikal dan struktur demografi populasi Indonesia [@kudo2018lenvatinib; @yamashita_reflect-phase_2020; @fuchigami_therapeutic_2020].
+
+Karakteristik klinis awal kohort ini menunjukkan derajat keparahan penyakit yang sangat berat saat inisiasi terapi sistemik. Sebagian besar subjek datang pada stadium BCLC C (`r pct_bclc_c`%; `r n_bclc_c`/`r n_bclc_valid`), memiliki beban tumor melampaui kriteria *Up-to-Seven* (`r pct_up7_beyond`%), serta mengalami gangguan cadangan fungsi hati yang signifikan dengan proporsi ALBI Derajat 2–3 mencapai `r pct_albi23`% (`r pct_albi2`% Derajat 2 dan `r pct_albi3`% Derajat 3) dan Child-Turcotte-Pugh (CTP) kelas B–C sebesar `r pct_ctp_bc`%. Kondisi ini berbeda kontras dengan uji klinis REFLECT yang secara ketat mengeksklusi pasien CTP B–C sehingga 99% pesertanya berada pada CTP kelas A dan mayoritas berstatus performa ECOG 0 [@kudo2018lenvatinib]. Tingginya proporsi stadium lanjut, disfungsi hati moderat hingga berat, serta status gizi buruk berdasarkan *Prognostic Nutritional Index* (PNI \< 49,75 sebesar `r pct_pni_buruk`%) mencerminkan realitas klinis RSUP Prof. dr. I.G.N.G. Ngoerah sebagai rumah sakit pusat rujukan tersier di Bali dan Nusa Tenggara, di mana pasien KSH umumnya baru terdiagnosis atau dirujuk setelah muncul manifestasi klinis lanjut dan komplikasi sirosis [@pphi2017].
+
+Berdasarkan pendekatan *intention-to-treat* (ITT) pada rentang evaluasi 12–16 minggu pertama menggunakan kriteria mRECIST, pencapaian penyakit terkontrol (*disease control rate*/DCR) sebesar `r pct_ctrl_tot`% (`r n_ctrl_tot`/`r n_final` subjek), terdiri atas `r pct_cr`% *complete response* (CR), `r pct_pr`% *partial response* (PR), dan `r pct_sd`% *stable disease* (SD), sehingga menghasilkan *objective response rate* (ORR) sebesar `r pct_orr_itt`%. Sebanyak `r pct_pd_ct`% subjek mengalami progresivitas radiologis pada CT scan evaluasi dan `r pct_itt_pd`% lainnya meninggal atau mengalami perburukan klinis berat sebelum sempat menjalani evaluasi pencitraan. Apabila analisis dibatasi pada `r n_pp` subjek yang menyelesaikan evaluasi CT (*per-protocol*), angka DCR meningkat menjadi `r pct_dcr_pp`% (`r n_ctrl_tot`/`r n_pp`) dan ORR menjadi `r pct_orr_pp`% (`r n_orr_tot`/`r n_pp`). Capaian ini lebih rendah dibandingkan uji REFLECT (ORR mRECIST 24,1% dan DCR 75,5%) maupun studi retrospektif Jepang oleh Fuchigami dkk. (2020) yang melaporkan DCR sebesar 85,1% dan ORR 48,1% [@kudo2018lenvatinib; @fuchigami_therapeutic_2020]. Namun, angka ORR *per-protocol* sebesar `r pct_orr_pp`% tersebut sebanding dengan temuan meta-analisis Yu dkk. (2022) mengenai evaluasi mRECIST pada terapi target molekuler KSH (ORR 15,9%) serta kohort multinasional praktik nyata di Taiwan oleh Lu dkk. (2025) yang melaporkan ORR 13,2% [@yu_recist_2022; @lu_predicting_2025]. Perbedaan tajam pada angka DCR terutama dipengaruhi oleh penerapan prinsip ITT yang memasukkan `r pct_itt_pd`% kematian dini sebagai penyakit progresif, inklusi pasien CTP B–C dan ALBI Derajat 3, serta tingginya beban tumor *beyond Up-to-Seven* pada kohort penelitian ini.
+
+### Hubungan skor ALBI pra-terapi dengan respon radiologis dini terapi lenvatinib
+
+Pada penelitian ini, hipotesis mengenai hubungan skor ALBI pra-terapi dengan respon radiologis dini terapi lenvatinib 12–16 minggu belum dapat dibuktikan secara statistik. Meskipun proporsi `r label_target_id` secara numerik lebih tinggi pada kelompok `r biv_albi$exp` dibandingkan `r biv_albi$ref` (`r biv_albi$pct_exp`% vs `r biv_albi$pct_ref`%; selisih absolut `r biv_albi$diff_pct`%), uji `r biv_albi$uji` menunjukkan *Relative Risk* (RR) sebesar `r biv_albi$rr` (IK 95% `r biv_albi$lo`–`r biv_albi$hi`; $p = `r biv_albi$p`$). Serupa dengan analisis kategorik berbasis titik potong baku, distribusi skor ALBI sebagai variabel kontinu tidak berbeda bermakna antara kelompok penyakit terkontrol dan penyakit progresif (median`r med_albi_ctrl`vs`r med_albi_pd`; $p =`r p_albi_kont`$).`r if (!RUN_MULTI) "Karena analisis bivariat pada skor ALBI pra-terapi tidak menunjukkan hubungan bermakna (p > 0,05), pemodelan regresi logistik multivariat tidak dilanjutkan."`
+
+Temuan ini berbeda dari beberapa studi validasi terdahulu yang melaporkan keunggulan skor ALBI sebagai prediktor luaran terapi KSH [@johnson2015assessment; @hiraoka_usefulness_2016; @pinato_albi_2017; @demirtas_albi_2021]. Namun, keselarasan yang menarik tampak apabila hasil ini dibandingkan dengan studi Fuchigami dkk. (2020) dan Saeki dkk. (2020) yang secara spesifik mengevaluasi respon radiologis awal terhadap lenvatinib [@fuchigami_therapeutic_2020; @saeki_early_2020]. Fuchigami dkk. (2020) menemukan bahwa faktor yang berhubungan bermakna dengan efikasi respon radiologis awal justru stadium BCLC dan kadar AFP serum, sedangkan derajat *modified* ALBI (mALBI) lebih berperan dalam memprediksi kesintasan jangka menengah (*middle-term survival*) dibandingkan respon radiologis pertama [@fuchigami_therapeutic_2020]. Demikian pula, Saeki dkk. (2020) melaporkan bahwa skor ALBI pra-terapi hanya menjadi prediktor independen respon objektif pada subkelompok pasien dengan kadar AFP baseline rendah (\< 10 ng/mL), sedangkan pada kelompok AFP tinggi respon tumor jauh lebih ditentukan oleh respons biologis AFP terhadap lenvatinib [@saeki_early_2020].
+
+Terdapat empat penjelasan metodologis dan biologis utama yang mendasari belum terbuktinya signifikansi statistik skor ALBI pada penelitian ini:
+
+1.  Perbedaan titik akhir (*endpoint*) yang dievaluasi. Sebagian besar studi besar yang membuktikan superioritas ALBI dan mALBI menggunakan *overall survival* (OS) atau *progression-free survival* (PFS) jangka panjang sebagai luaran utama [@johnson2015assessment; @hiraoka_validation_2017; @lu_predicting_2025]. Cadangan fungsi hati yang baik memungkinkan pasien bertahan lebih lama, menoleransi terapi lini kedua setelah progresi, dan terhindar dari dekompensasi hati; sebaliknya, kontrol lesi radiologis pada jendela waktu dini 12–16 minggu lebih langsung ditentukan oleh biologi intrinsik, vaskularisasi, serta beban massa tumor.
+2.  Keterbatasan kuasa statistik (*statistical power*) akibat ketimpangan proporsi lengan paparan. Perhitungan besar sampel awal mengasumsikan pembagian lengan seimbang 1:1 (masing-masing 34 subjek) dengan selisih proporsi respon 25%. Pada data aktual, rasio kelompok ALBI Derajat 1 terhadap Derajat 2–3 sangat timpang (`r n_albi1` berbanding `r n_albi23` subjek, atau 1:`r rasio_albi`) dengan selisih proporsi aktual sebesar `r biv_albi$diff_pct`%. Kondisi ini memperlebar interval kepercayaan (IK 95% RR `r biv_albi$lo`–`r biv_albi$hi`) sehingga daya uji tidak memadai untuk mengonfirmasi besar efek moderat tersebut.
+3.  Sifat statis dan potensi perancu non-hepatik dari komponen ALBI. Pengukuran skor ALBI pada satu titik waktu pra-terapi tidak menangkap fluktuasi dinamis fungsi hati selama 12 minggu pemberian lenvatinib, padahal penurunan skor ALBI selama terapi (*delta* ALBI) dilaporkan kerap terjadi pada minggu ke-4 hingga ke-12 dan berkorelasi erat dengan kegagalan terapi [@fuchigami_therapeutic_2020; @serenari_albumin-bilirubin_2020]. Selain itu, kadar albumin serum dapat menurun akibat malnutrisi berat, kaheksia kanker, dan inflamasi sistemik, sedangkan bilirubin total dapat meningkat akibat kompresi bilier oleh massa tumor besar, sehingga skor ALBI tidak sepenuhnya murni mencerminkan cadangan parenkim hepatosit [@lei_bilirubin_2023; @hayata_impact_2025].
+4.  Pola pemisahan efek antara kontrol lesi radiologis dan mortalitas dini pada analisis subgrup. Pada evaluasi subgrup (@tbl-sensitivitas), baik ALBI Derajat 1 maupun stratifikasi mALBI 1–2a ($\le -2{,}27$) [@hiraoka_validation_2017] tidak membedakan pencapaian penyakit terkontrol pada subgrup *per-protocol* yang menjalani CT evaluasi (`r fmt_num(sens_albi_pp$pct_exp, 1)`% vs `r fmt_num(sens_albi_pp$pct_ref, 1)`%; $p = `r sens_albi_pp$p_value`$ untuk ALBI dan`r fmt_num(sens_malbi_pp$pct_exp, 1)`% vs `r fmt_num(sens_malbi_pp$pct_ref, 1)`%; $p =`r sens_malbi_pp$p_value`$ untuk mALBI). Sebaliknya, pada luaran mortalitas dini atau perburukan klinis sebelum sempat menjalani CT evaluasi, keduanya menunjukkan arah protektif yang konsisten berupa penurunan risiko relatif sebesar `r rrr_albi_mort`%–`r rrr_malbi_mort`% (`r fmt_num(sens_albi_mort$pct_exp, 1)`% vs `r fmt_num(sens_albi_mort$pct_ref, 1)`%; RR `r fmt_num(sens_albi_mort$RR, 2)`; $p = `r sens_albi_mort$p_value`$ untuk ALBI Derajat 1 dan`r fmt_num(sens_malbi_mort$pct_exp, 1)`% vs `r fmt_num(sens_malbi_mort$pct_ref, 1)`%; RR`r fmt_num(sens_malbi_mort$RR, 2)`; $p =`r sens_malbi_mort$p_value`$ untuk mALBI 1–2a). Pola ini mengisyaratkan bahwa pada populasi KSH lanjut di RSUP Prof. dr. I.G.N.G. Ngoerah, fungsi hati pra-terapi yang lebih baik cenderung berperan melindungi pasien dari kegagalan klinis dan kematian dini, bukan semata menentukan penyusutan lesi radiologis.
+
+### Peran beban tumor, biomarker, dan variabel perancu lainnya
+
+Temuan paling menonjol pada analisis variabel perancu adalah besarnya pengaruh faktor beban tumor dan agresivitas biologis tumor terhadap pencapaian kontrol penyakit dini. Kriteria *Up-to-Seven* (`r biv_up7$exp` dibandingkan `r biv_up7$ref`) `r ifelse(biv_up7$p_num < 0.05, "menjadi prediktor yang berhubungan bermakna secara statistik pada analisis bivariat", "menunjukkan kecenderungan klinis yang paling kuat meskipun belum mencapai kemaknaan statistik pada analisis bivariat")` (`r label_target_id` `r biv_up7$pct_exp`% vs `r biv_up7$pct_ref`%; RR `r biv_up7$rr`; IK 95% `r biv_up7$lo`–`r biv_up7$hi`; $p = `r biv_up7$p`$). Hasil ini mendukung literatur mutakhir yang menekankan pentingnya kriteria *Up-to-Seven* dalam menyeleksi kandidat terapi sistemik KSH [@mazzaferro_predicting_2009; @silk_up_2022]. Studi multisenter Lu dkk. (2025) terhadap 205 pasien KSH yang diterapi lenvatinib juga membuktikan bahwa beban tumor sesuai *Up-to-Seven* berkaitan dengan respons terapi yang lebih baik (ORR 22,7% vs 13,2% keseluruhan) serta mengintegrasikannya dengan ALBI menjadi skor *Up7-ALBI* yang memiliki nilai prediksi lebih tajam dibandingkan klasifikasi BCLC ataupun ALBI tunggal [@lu_predicting_2025]. Meskipun demikian, presisi estimasi efek kriteria *Up-to-Seven* pada kohort ini perlu diinterpretasikan secara hati-hati mengingat jumlah subjek yang berada dalam kriteria $\le 7$ relatif sedikit (`r n_up7_within`/`r n_final` subjek).
+
+
+Kadar *alpha-fetoprotein* (AFP) pra-terapi turut memperlihatkan sinyal klinis yang sejalan. Pada analisis variabel kontinu (@tbl-karakteristik), median kadar AFP kelompok penyakit terkontrol lebih rendah `r ifelse(p_afp_kont_num < 0.05, "secara bermakna", "secara numerik")` dibandingkan kelompok penyakit progresif (`r med_afp_ctrl` vs `r med_afp_pd` ng/mL; $p = `r p_afp_kont`$). Ketika dikategorikan berdasarkan ambang diagnostik konsensus nasional sebesar 200 ng/mL [@pphi2017], perbandingan `r biv_afp$exp` terhadap `r biv_afp$ref` menghasilkan proporsi `r label_target_id` sebesar `r biv_afp$pct_exp`% vs `r biv_afp$pct_ref`% (RR `r biv_afp$rr`; IK 95% `r biv_afp$lo`–`r biv_afp$hi`; $p = `r biv_afp$p`$). Perbedaan antara analisis kontinu dan kategorik mencerminkan hilangnya sebagian informasi statistik saat variabel numerik berskala luas dikotomisasi, namun konsisten dengan peran AFP tinggi sebagai penanda proliferasi sel ganas yang agresif, invasi vaskular, dan resistensi terhadap penghambatan multikinase [@fuchigami_therapeutic_2020; @llovet_hepatocellular_2021]. Sementara itu, biomarker PIVKA-II hanya tercatat pada `r n_pivka` dari `r n_final` subjek (`r pct_pivka`%) karena belum menjadi pemeriksaan rutin yang dijamin secara luas pada praktik klinis harian di RSUP Prof. dr. I.G.N.G. Ngoerah, sehingga peran prediktifnya sebagaimana dilaporkan pada studi terapi sistemik mutakhir belum dapat dievaluasi [@chen_pivka-ii_2025; @jiang_clinical_2025].
+
+
+Indeks cadangan hati dan nutrisi lainnya, yaitu skor Child-Pugh (CTP) dan *Prognostic Nutritional Index* (PNI), memperlihatkan pola asosiasi bivariat yang sejalan dengan skor ALBI karena ketiganya berbagi komponen biokimia albumin serum (serta bilirubin total pada ALBI dan CTP) [@onodera_prognostic_1984; @johnson2015assessment; @ellez_prognostic_2023]. Baik skor CTP (`r biv_ctp$exp` vs `r biv_ctp$ref`: `r biv_ctp$pct_exp`% vs `r biv_ctp$pct_ref`%; RR `r biv_ctp$rr`; $p = `r biv_ctp$p`$) maupun PNI (`r biv_pni$exp` vs `r biv_pni$ref`: `r biv_pni$pct_exp`% vs `r biv_pni$pct_ref`%; RR `r biv_pni$rr`; $p = `r biv_pni$p`$) belum menunjukkan perbedaan bermakna terhadap respons radiologis dini 12–16 minggu, dengan keunggulan praktis bahwa skor ALBI bersifat sepenuhnya objektif tanpa bergantung pada penilaian subjektif derajat asites maupun ensefalopati [@feng_prognostic_2020; @demirtas_albi_2021].
+
+
+Variabel *Relative Dose Intensity* (RDI) 12 minggu tidak menunjukkan hubungan bermakna dengan respons dini (`r biv_rdi$pct_exp`% pada `r biv_rdi$exp` vs `r biv_rdi$pct_ref`% pada `r biv_rdi$ref`; RR `r biv_rdi$rr`; $p = `r biv_rdi$p`$). Hasil ini berbeda dari studi Kirino dkk. (2020) yang menemukan RDI 4 minggu ≥ 70% berkorelasi kuat dengan DCR (91,7% vs 54,2%; $p = 0,008$), namun sejalan dengan hasil multivariat studi kohort Kanada oleh Pires Amaro dkk. (2022) yang mendapati bahwa RDI > 66,7% tidak secara independen memprediksi kesintasan (HR 0,70; $p = 0,18$) [@kirino_relative_2020; @pires_amaro_dosing_2022]. Tidak ditemukannya perbedaan pada kohort ini kemungkinan disebabkan oleh distribusi RDI yang sangat condong ke atas (median RDI `r med_rdi`% dan `r pct_rdi_hi`% subjek memiliki RDI > 66,7%) serta perhitungan RDI berbasis catatan peresepan rekam medis elektronik yang tidak dapat memastikan kepatuhan konsumsi obat harian pasien di rumah. Adapun variabel usia dengan titik potong klinis 60 tahun (`r biv_usia$pct_exp`% pada `r biv_usia$exp` vs `r biv_usia$pct_ref`% pada `r biv_usia$ref`; RR `r biv_usia$rr`; $p = `r biv_usia$p`$), jenis kelamin, etiologi viral versus non-viral, status performa ECOG ($p = `r biv_ecog$p`$), dan stadium BCLC ($p = `r biv_bclc$p`$) juga tidak berhubungan bermakna dengan respons dini. Pada evaluasi komorbiditas menggunakan *modified Charlson Comorbidity Index* (mCCI) skala 0–5 tanpa komponen penyakit hati dan keganasan hati [@volk_modified_2007; @alimenti_modified_2024], mayoritas subjek (`r pct_mcci_lo`%; `r n_mcci_lo`/`r n_final`) memiliki beban komorbiditas ekstrahepatik rendah (mCCI 0–1) dan hanya `r n_mcci_hi` subjek (`r pct_mcci_hi`%) berada pada kategori tinggi (mCCI ≥ 2). Proporsi `r label_target_id` tidak berbeda bermakna antara kedua kelompok mCCI (`r biv_mcci$pct_exp`% vs `r biv_mcci$pct_ref`%; RR `r biv_mcci$rr`; IK 95% `r biv_mcci$lo`–`r biv_mcci$hi`; $p = `r biv_mcci$p`$), yang turut sejalan dengan rendahnya variasi fungsi ginjal pra-terapi (median kreatinin serum `r med_cr` mg/dL; $p = `r p_cr_kont`$).
+
+
+### Keterbatasan penelitian
+
+Penelitian ini memiliki beberapa keterbatasan yang perlu diperhatikan dalam menafsirkan hasil:
+
+1.  Desain kohort retrospektif berbasis rekam medis elektronik bergantung pada kelengkapan dan akurasi pencatatan klinis, laboratorium, evaluasi mRECIST radiologi rutin, serta catatan peresepan obat, sehingga kepatuhan konsumsi lenvatinib harian secara aktual`r ket_missing_keterbatasan` tidak seluruhnya terdokumentasi sempurna.
+
+2.  Ketimpangan jumlah subjek antara kelompok ALBI Derajat 1 ($n = `r n_albi1`$) dan ALBI Derajat 2–3 ($n = `r n_albi23`$) menyebabkan daya uji statistik lebih rendah daripada asumsi rasio 1:1 pada perhitungan besar sampel awal serta menghasilkan interval kepercayaan yang lebar.
+
+3.  Penilaian skor ALBI hanya dilakukan secara statis sebelum inisiasi terapi dan tidak mengevaluasi perubahan dinamis skor ALBI selama terapi berlangsung, padahal perburukan cadangan hati dalam 4–12 minggu pertama dapat memengaruhi keberlanjutan terapi.
+
+4.  Pemeriksaan penanda tumor PIVKA-II hanya tersedia pada sebagian sangat kecil subjek (`r pct_pivka`%) sehingga tidak dapat dianalisis secara inferensial, sedangkan distribusi skor mCCI sangat terpusat pada kategori rendah (`r pct_mcci_lo`% pada mCCI 0–1) sehingga estimasi efek komorbiditas ekstrahepatik memiliki interval kepercayaan yang lebar.
+
+5.  Penelitian ini berfokus pada titik akhir pengganti berupa respon radiologis dini dalam 12–16 minggu pertama dan belum mengevaluasi luaran kesintasan jangka panjang seperti *overall survival* (OS) dan *progression-free survival* (PFS).
+
+# SIMPULAN DAN SARAN
+
+## Simpulan
+
+Berdasarkan hasil penelitian pada `r n_final` pasien KSH yang tidak dapat direseksi dan mendapatkan terapi lenvatinib di RSUP Prof. dr. I.G.N.G. Ngoerah Denpasar, dapat disimpulkan hal-hal sebagai berikut:
+
+1.  Belum dapat dibuktikan adanya hubungan yang bermakna secara statistik antara skor ALBI pra-terapi dengan pencapaian respon radiologis berdasarkan kriteria mRECIST dalam rentang 12–16 minggu pertama terapi lenvatinib (RR `r biv_albi$rr`; IK 95% `r biv_albi$lo`–`r biv_albi$hi`; $p = `r biv_albi$p`$).
+
+2.  `r ifelse(biv_up7$p_num < 0.05, paste0("Beban tumor sesuai kriteria Up-to-Seven (≤ 7) menunjukkan hubungan bermakna terhadap pencapaian respon dini (RR ", biv_up7$rr, "; p = ", biv_up7$p, "), sementara skor ALBI/mALBI yang lebih baik memperlihatkan kecenderungan protektif terhadap kejadian mortalitas dini sebelum evaluasi pencitraan."), paste0("Beban tumor sesuai kriteria Up-to-Seven (≤ 7) dan kadar AFP rendah menunjukkan kecenderungan klinis terhadap kontrol penyakit yang lebih baik, sementara skor ALBI/mALBI yang lebih baik memperlihatkan kecenderungan protektif terhadap kejadian mortalitas dini sebelum evaluasi pencitraan."))`
+
+## Saran
+
+### Saran akademis
+
+1.  Penelitian selanjutnya disarankan menggunakan rancangan kohort prospektif multisenter dengan ukuran sampel lebih besar dan pemantauan jangka panjang terhadap *overall survival* serta *progression-free survival*.
+
+2.  Evaluasi dinamika perubahan skor ALBI selama terapi (*delta* ALBI) serta integrasi skor komposit fungsi hati dan beban tumor (seperti *Up7-ALBI*) perlu diteliti lebih lanjut pada populasi Indonesia.
+
+### Saran praktis
+
+1.  Penilaian cadangan fungsi hati menggunakan skor ALBI/mALBI tetap dianjurkan sebagai parameter objektif pendamping penilaian beban tumor sebelum inisiasi terapi lenvatinib untuk mengidentifikasi pasien berisiko tinggi mengalami perburukan klinis dini.
+
+2.  Pencatatan terstandar untuk kriteria mRECIST, berat badan, penyesuaian dosis harian, serta indeks komorbiditas perlu dibakukan dalam *clinical pathway* tatalaksana KSH sistemik di RSUP Prof. dr. I.G.N.G. Ngoerah Denpasar.
+
+# DAFTAR PUSTAKA {.unnumbered}
+
+::: {#refs} 
+:::

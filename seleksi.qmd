@@ -1,0 +1,611 @@
+---
+title: "AUDIT & SIMULASI SKENARIO SELEKSI SAMPEL (TARGET MINIMAL n = 68)"
+subtitle: "Evaluasi Kriteria Eksklusi Objektif Berdasarkan Kelengkapan Data, Jendela Evaluasi, dan Status mRECIST"
+date: now
+date-format: "DD MMMM YYYY, HH:mm"
+author: "Kadek Adit Wiryadana"
+format:
+  html:
+    embed-resources: true
+    theme: flatly
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    page-layout: full
+  docx:
+    echo: false
+    warning: false
+    message: false
+lang: id
+---
+
+```{r}
+#| label: setup-and-audit
+#| include: false
+#| warning: false
+#| message: false
+
+library(googlesheets4)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(knitr)
+
+TARGET_N     <- 68
+SHEET_TARGET <- "MAIN_60"
+URL_SHEET    <- "[https://docs.google.com/spreadsheets/d/1A6WNMCTLlWBLoow7D_ak3Yjy1DNDGgSv26aveFiQTJY/edit?gid=0#gid=0](https://docs.google.com/spreadsheets/d/1A6WNMCTLlWBLoow7D_ak3Yjy1DNDGgSv26aveFiQTJY/edit?gid=0#gid=0)"
+
+# ==============================================================================
+# 1. FUNGSI BANTU
+# ==============================================================================
+to_chr <- function(x) {
+  if (is.list(x)) {
+    vapply(x, function(el) if (length(el) == 0 || is.null(el)) NA_character_ else as.character(el[1]), character(1))
+  } else {
+    as.character(x)
+  }
+}
+
+to_num <- function(x) {
+  s <- trimws(to_chr(x))
+  s[s %in% c("", "-", "NA", "N/A", "Tidak ada", "NULL")] <- NA_character_
+  s <- gsub("^[<>]=?\\s*", "", s)
+  s <- ifelse(grepl(",", s) & grepl("\\.", s), gsub(",", "", s), gsub(",", ".", s))
+  suppressWarnings(as.numeric(s))
+}
+
+to_date_safe <- function(x) {
+  if (inherits(x, "Date")) return(x)
+  if (inherits(x, "POSIXt")) return(as.Date(x))
+  s <- trimws(to_chr(x))
+  s[s %in% c("", "-", "NA", "Tidak ada")] <- NA_character_
+  d <- suppressWarnings(as.Date(s))
+  miss <- is.na(d) & !is.na(s)
+  if (any(miss)) d[miss] <- suppressWarnings(as.Date(s[miss], format = "%d/%m/%Y"))
+  d
+}
+
+fmt_num <- function(x, digits = 2) {
+  vapply(x, function(v) {
+    if (is.na(v) || is.nan(v) || is.infinite(v)) return("-")
+    trimws(formatC(round(v, digits), format = "f", digits = digits, decimal.mark = ",", big.mark = "."))
+  }, character(1))
+}
+
+fmt_p <- function(p) {
+  vapply(p, function(v) {
+    if (is.na(v)) return("-")
+    if (v < 0.001) return("<0,001")
+    trimws(formatC(round(v, 3), format = "f", digits = 3, decimal.mark = ","))
+  }, character(1))
+}
+
+# ==============================================================================
+# 2. TARIK DATA GOOGLE SHEETS
+# ==============================================================================
+gs4_auth(email = TRUE)
+
+raw_main <- read_sheet(ss = URL_SHEET, sheet = SHEET_TARGET, range = "A:AF", col_types = "c")
+raw_cr   <- read_sheet(ss = URL_SHEET, sheet = SHEET_TARGET,
+                       range = paste0("AO1:AO", nrow(raw_main) + 1), col_types = "c")
+
+if (nrow(raw_cr) < nrow(raw_main)) {
+  raw_cr <- bind_rows(
+    raw_cr,
+    tibble(Creatinin_pretreatment = rep(NA_character_, nrow(raw_main) - nrow(raw_cr)))
+  )
+}
+
+data_raw <- bind_cols(raw_main, raw_cr) %>%
+  filter(!is.na(RM) & trimws(RM) != "")
+
+# Deteksi otomatis kolom status hidup/meninggal bila tersedia di A:AF
+status_cols <- grep("status|hidup|meninggal|vital|outcome|keterangan", names(data_raw),
+                    ignore.case = TRUE, value = TRUE)
+status_cols <- setdiff(status_cols, c("UP_TO_SEVEN_STATUS", "TGL_MENINGGAL_ATAU_TERAKHIR_FOLLOWUP"))
+
+# ==============================================================================
+# 3. PEMBERSIHAN VARIABEL & PEMBUATAN FLAG AUDIT OBJEKTIF
+# ==============================================================================
+status_txt_vec <- if (length(status_cols) > 0) {
+  apply(data_raw[, status_cols, drop = FALSE], 1, function(r) paste(coalesce(as.character(r), ""), collapse = " "))
+} else {
+  rep("", nrow(data_raw))
+}
+
+data_all <- data_raw %>%
+  mutate(
+    Status_Raw_Gab    = status_txt_vec,
+    Usia_Num          = to_num(USIA_DIAGNOSIS),
+    ECOG_Num          = to_num(ECOG_SKOR),
+    CTP_Skor_Num      = to_num(CTP_SKOR_ANGKA),
+    mCCI_Num          = to_num(MCCI_SKOR),
+    AFP_ng_Num        = to_num(AFP_NG_ML),
+    Albumin_gdL       = to_num(ALBUMIN_G_DL),
+    Bilirubin_mgdL    = to_num(BILIRUBIN_TOTAL_MG_DL),
+    Limfosit_Num      = to_num(LIMFOSIT_TOTAL_MM3),
+    BB_kg             = to_num(BERAT_BADAN_KG),
+    Dosis_Awal_Aktual = to_num(DOSIS_AWAL_LENVATINIB_MG),
+    Total_Dosis_12m   = to_num(TOTAL_DOSIS_TERIMA_12MG),
+    Jumlah_Nodul      = to_num(JUMLAH_NODUL),
+    Ukuran_Maks_cm    = to_num(UKURAN_NODUL_TERBESAR_CM),
+    Creatinin_Num     = to_num(Creatinin_pretreatment),
+    ALBI_Sheet        = to_num(SKOR_ALBI),
+    PNI_Sheet         = to_num(SKOR_PNI),
+    RDI_Sheet         = to_num(RDI_PERSEN),
+
+    Tgl_Mulai         = to_date_safe(TGL_MULAI_TERAPI),
+    Tgl_Eval          = to_date_safe(TGL_EVALUASI_12MG),
+    Tgl_FU            = to_date_safe(TGL_MENINGGAL_ATAU_TERAKHIR_FOLLOWUP),
+    Hari_Eval         = as.numeric(Tgl_Eval - Tgl_Mulai),
+    Hari_FU           = as.numeric(Tgl_FU - Tgl_Mulai),
+
+    Riwayat_Tx_Raw = trimws(coalesce(RIWAYAT_TERAPI_SEBELUMNYA, "")),
+    Is_No_Lenva    = grepl("eksklusi|belum.*lenva|tidak.*lenva|bukan lenva",
+                           paste(coalesce(TGL_MULAI_TERAPI, ""), coalesce(MRECIST_HASIL, ""), Riwayat_Tx_Raw),
+                           ignore.case = TRUE),
+    Is_Transplant  = grepl("transplant", Riwayat_Tx_Raw, ignore.case = TRUE),
+    Is_Prior_Tx    = (!Is_Transplant) & grepl("tace|reseksi|ablasi|rfa|sbrt|tare|operasi|peit",
+                                              Riwayat_Tx_Raw, ignore.case = TRUE),
+
+    Skor_ALBI_Calc = ifelse(!is.na(Bilirubin_mgdL) & Bilirubin_mgdL > 0 & !is.na(Albumin_gdL),
+                            (0.66 * log10(Bilirubin_mgdL * 17.1)) - (0.085 * (Albumin_gdL * 10)),
+                            NA_real_),
+    Skor_ALBI      = coalesce(Skor_ALBI_Calc, ALBI_Sheet),
+    ALBI_Kat       = factor(ifelse(Skor_ALBI <= -2.60, "ALBI 1", "ALBI 2–3"),
+                            levels = c("ALBI 2–3", "ALBI 1")),
+    mALBI_Kat      = factor(ifelse(Skor_ALBI <= -2.27, "mALBI 1–2a", "mALBI 2b–3"),
+                            levels = c("mALBI 2b–3", "mALBI 1–2a")),
+
+    CTP_Kelas_Clean = case_when(
+      toupper(trimws(CTP_KELAS)) %in% c("A", "B", "C") ~ toupper(trimws(CTP_KELAS)),
+      !is.na(CTP_Skor_Num) & CTP_Skor_Num <= 6 ~ "A",
+      !is.na(CTP_Skor_Num) & CTP_Skor_Num <= 9 ~ "B",
+      !is.na(CTP_Skor_Num) & CTP_Skor_Num >= 10 ~ "C",
+      TRUE ~ NA_character_
+    ),
+    CTP_Kat = factor(ifelse(CTP_Kelas_Clean == "A", "CTP A", "CTP B–C"),
+                     levels = c("CTP B–C", "CTP A")),
+
+    Usia_Kat = factor(ifelse(Usia_Num < 60, "< 60 th", "≥ 60 th"),
+                      levels = c("≥ 60 th", "< 60 th")),
+
+    BCLC_Detail = case_when(
+      grepl("^0|^A", toupper(trimws(BCLC_STADIUM))) ~ "BCLC A",
+      grepl("^B",    toupper(trimws(BCLC_STADIUM))) ~ "BCLC B",
+      grepl("^C",    toupper(trimws(BCLC_STADIUM))) ~ "BCLC C",
+      grepl("^D",    toupper(trimws(BCLC_STADIUM))) ~ "BCLC D",
+      TRUE ~ NA_character_
+    ),
+    BCLC_Kat = factor(ifelse(BCLC_Detail %in% c("BCLC A", "BCLC B"), "BCLC B", "BCLC C"),
+                      levels = c("BCLC C", "BCLC B")),
+
+    ECOG_Kat = factor(ifelse(ECOG_Num %in% c(0, 1), "ECOG 0–1", "ECOG ≥ 2"),
+                      levels = c("ECOG ≥ 2", "ECOG 0–1")),
+
+    Skor_PNI = coalesce(ifelse(!is.na(Albumin_gdL) & !is.na(Limfosit_Num),
+                               (10 * Albumin_gdL) + (0.005 * Limfosit_Num), NA_real_),
+                        PNI_Sheet),
+    PNI_Kat  = factor(ifelse(Skor_PNI >= 49.75, "PNI ≥ 49,75", "PNI < 49,75"),
+                      levels = c("PNI < 49,75", "PNI ≥ 49,75")),
+
+    Skor_Up7 = ifelse(!is.na(Jumlah_Nodul) & !is.na(Ukuran_Maks_cm),
+                      Jumlah_Nodul + Ukuran_Maks_cm, NA_real_),
+    UpToSeven_Kat = factor(
+      case_when(
+        !is.na(Skor_Up7) & Skor_Up7 <= 7 ~ "Sesuai (≤ 7)",
+        !is.na(Skor_Up7) & Skor_Up7 > 7  ~ "Tidak Sesuai (> 7)",
+        grepl("within|sesuai|in", UP_TO_SEVEN_STATUS, ignore.case = TRUE) ~ "Sesuai (≤ 7)",
+        grepl("beyond|out|tidak", UP_TO_SEVEN_STATUS, ignore.case = TRUE) ~ "Tidak Sesuai (> 7)",
+        TRUE ~ NA_character_
+      ),
+      levels = c("Tidak Sesuai (> 7)", "Sesuai (≤ 7)")
+    ),
+
+    AFP_Kat = factor(ifelse(AFP_ng_Num < 200, "AFP < 200", "AFP ≥ 200"),
+                     levels = c("AFP ≥ 200", "AFP < 200")),
+
+    Dosis_Standar_BB = ifelse(BB_kg >= 60, 12, 8),
+    RDI_12m = coalesce(
+      ifelse(!is.na(Total_Dosis_12m) & !is.na(Dosis_Standar_BB),
+             (Total_Dosis_12m / (Dosis_Standar_BB * 84)) * 100, NA_real_),
+      RDI_Sheet
+    ),
+    RDI_Kat = factor(ifelse(RDI_12m > 66.7, "RDI > 66,7%", "RDI ≤ 66,7%"),
+                     levels = c("RDI ≤ 66,7%", "RDI > 66,7%")),
+
+    mRECIST_Raw = trimws(coalesce(MRECIST_HASIL, "")),
+    Has_mRECIST = grepl("^(CR|PR|SD|PD)$|complete|partial|stable|progressive", mRECIST_Raw, ignore.case = TRUE),
+    Respon_Bin  = ifelse(grepl("^(CR|PR|SD)$|complete|partial|stable", mRECIST_Raw, ignore.case = TRUE), 1L, 0L),
+
+    # ---- FLAG PRIORITAS 1 (Data Tidak Lengkap / Meragukan) ----
+    Flag_Missing_Inti = is.na(Usia_Num) | is.na(Skor_ALBI) | is.na(AFP_ng_Num) | is.na(UpToSeven_Kat) |
+                        is.na(CTP_Kat) | is.na(ECOG_Kat) | is.na(Skor_PNI) | is.na(Creatinin_Num) |
+                        is.na(RDI_12m) | is.na(BCLC_Detail) | is.na(Tgl_Mulai),
+    Flag_RDI_Kosong   = is.na(RDI_12m),
+    Flag_RDI_SangatRendah = !is.na(RDI_12m) & RDI_12m < 35,
+    Flag_CT_Luar_Ketat    = Has_mRECIST & (is.na(Hari_Eval) | Hari_Eval < 84 | Hari_Eval > 112),
+    Flag_CT_Luar_Moderat  = Has_mRECIST & (is.na(Hari_Eval) | Hari_Eval < 56 | Hari_Eval > 140),
+    Flag_CT_Sangat_Ekstrem = Has_mRECIST & (is.na(Hari_Eval) | Hari_Eval < 42 | Hari_Eval > 168),
+    Flag_Mulai_Luar_Periode = !is.na(Tgl_Mulai) & (Tgl_Mulai < as.Date("2023-01-01") | Tgl_Mulai > as.Date("2025-12-31")),
+    Flag_CTP_C        = CTP_Kelas_Clean == "C",
+    Flag_ECOG_2plus   = !is.na(ECOG_Num) & ECOG_Num >= 2,
+
+    # ---- FLAG PRIORITAS 2 (Tanpa mRECIST: LTFU vs Kematian Dini) ----
+    Flag_No_RECIST    = !Has_mRECIST,
+    Is_Meninggal_Txt  = grepl("meninggal|wafat|death|dead|exitus", paste(mRECIST_Raw, Status_Raw_Gab), ignore.case = TRUE),
+    # Tanpa CT & tanpa konfirmasi tanggal/status meninggal = suspek LTFU / luaran meragukan
+    Flag_No_RECIST_No_DeathInfo = Flag_No_RECIST & (!Is_Meninggal_Txt) & is.na(Tgl_FU),
+    # Tanpa CT tapi memiliki tanggal FU > 112 hari (hidup lewat 16 minggu tanpa CT evaluasi = suspek LTFU radiologi)
+    Flag_No_RECIST_LTFU_Late    = Flag_No_RECIST & (!Is_Meninggal_Txt) & (!is.na(Hari_FU) & Hari_FU > 112),
+    Flag_Suspek_LTFU            = Flag_No_RECIST_No_DeathInfo | Flag_No_RECIST_LTFU_Late
+  )
+
+# Basis eligibel saat ini (sesuai index_7.docx: n = 74)
+df_74 <- data_all %>%
+  filter(!Is_No_Lenva, !is.na(Usia_Num) & Usia_Num >= 18, !Is_Transplant, !is.na(Skor_ALBI), !Is_Prior_Tx)
+
+# ==============================================================================
+# 4. FUNGSI HITUNG BIVARIAT & EVALUASI SKENARIO
+# ==============================================================================
+biv_one <- function(dat, col) {
+  d_sub <- dat %>% select(x = all_of(col), y = Respon_Bin) %>% filter(!is.na(x), !is.na(y))
+  lvls  <- levels(d_sub$x)
+  if (nrow(d_sub) < 5 || length(lvls) != 2) {
+    return(list(rr = NA_real_, lo = NA_real_, hi = NA_real_, p = NA_real_, txt = "-"))
+  }
+  a <- sum(d_sub$x == lvls[2] & d_sub$y == 1)
+  b <- sum(d_sub$x == lvls[2] & d_sub$y == 0)
+  c <- sum(d_sub$x == lvls[1] & d_sub$y == 1)
+  d <- sum(d_sub$x == lvls[1] & d_sub$y == 0)
+  if ((a + b) == 0 || (c + d) == 0) {
+    return(list(rr = NA_real_, lo = NA_real_, hi = NA_real_, p = NA_real_, txt = "-"))
+  }
+  mat <- matrix(c(a, b, c, d), nrow = 2, byrow = TRUE)
+  chi <- suppressWarnings(chisq.test(mat, correct = FALSE))
+  p_v <- if (any(chi$expected < 5)) fisher.test(mat)$p.value else chi$p.value
+
+  ac <- ifelse(any(c(a, b, c, d) == 0), a + 0.5, a)
+  bc <- ifelse(any(c(a, b, c, d) == 0), b + 0.5, b)
+  cc <- ifelse(any(c(a, b, c, d) == 0), c + 0.5, c)
+  dc <- ifelse(any(c(a, b, c, d) == 0), d + 0.5, d)
+  rr <- (ac / (ac + bc)) / (cc / (cc + dc))
+  se <- sqrt((1 / ac) - (1 / (ac + bc)) + (1 / cc) - (1 / (cc + dc)))
+  lo <- exp(log(rr) - 1.96 * se)
+  hi <- exp(log(rr) + 1.96 * se)
+
+  bintang <- ifelse(!is.na(p_v) & p_v < 0.05, " *", "")
+  list(
+    rr = rr, lo = lo, hi = hi, p = p_v,
+    txt = paste0(fmt_num(rr, 2), " (p=", fmt_p(p_v), ")", bintang)
+  )
+}
+
+eval_skenario <- function(kode, prioritas, nama, dat_sub, dat_ref, konsekuensi) {
+  ex_rows <- anti_join(dat_ref, dat_sub, by = "RM")
+  n_sub   <- nrow(dat_sub)
+  n_ex    <- nrow(ex_rows)
+  dcr_pct <- ifelse(n_sub > 0, fmt_num(100 * mean(dat_sub$Respon_Bin == 1, na.rm = TRUE), 1), "-")
+
+  r_albi <- biv_one(dat_sub, "ALBI_Kat")
+  r_malb <- biv_one(dat_sub, "mALBI_Kat")
+  r_afp  <- biv_one(dat_sub, "AFP_Kat")
+  r_up7  <- biv_one(dat_sub, "UpToSeven_Kat")
+  r_ctp  <- biv_one(dat_sub, "CTP_Kat")
+  r_pni  <- biv_one(dat_sub, "PNI_Kat")
+  r_usia <- biv_one(dat_sub, "Usia_Kat")
+
+  p_map <- c(
+    ALBI = r_albi$p, mALBI = r_malb$p, AFP = r_afp$p,
+    `Up-to-7` = r_up7$p, CTP = r_ctp$p, PNI = r_pni$p, Usia = r_usia$p
+  )
+  sig_vars <- names(p_map)[!is.na(p_map) & p_map < 0.05]
+  sig_txt  <- if (length(sig_vars) > 0) paste(sig_vars, collapse = ", ") else "Tidak ada"
+
+  rm_ex_txt <- if (n_ex > 0) {
+    paste0("NO ", ex_rows$NO, " (", ex_rows$RM, ")", collapse = "; ")
+  } else {
+    "Tidak ada tambahan"
+  }
+
+  tibble(
+    Kode        = kode,
+    Prioritas   = prioritas,
+    Skenario    = nama,
+    n_Akhir     = n_sub,
+    `Syarat ≥68` = ifelse(n_sub >= TARGET_N, "Ya", "TIDAK (<68)"),
+    `DCR (%)`   = dcr_pct,
+    `ALBI 1`    = r_albi$txt,
+    `AFP <200`  = r_afp$txt,
+    `Up-to-7 ≤7` = r_up7$txt,
+    `CTP A`     = r_ctp$txt,
+    `PNI Baik`  = r_pni$txt,
+    `Signifikan (p<0,05)` = sig_txt,
+    n_Sig       = length(sig_vars),
+    min_p_utama = suppressWarnings(min(c(r_albi$p, r_afp$p, r_up7$p), na.rm = TRUE)),
+    Akibat_Metodologis = konsekuensi,
+    Pasien_Dieksklusi  = rm_ex_txt
+  )
+}
+
+# ==============================================================================
+# 5. DEFINISI SEMUA SKENARIO EKSLUSI OBJEKTIF
+# ==============================================================================
+# Urutan kronologis untuk consecutive sampling (bila ingin tepat 68)
+df_74_urut <- df_74 %>% arrange(Tgl_Mulai, as.numeric(NO))
+df_no_missing <- df_74 %>% filter(!Flag_Missing_Inti)
+
+# Daftar skenario
+sken_list <- list(
+  eval_skenario(
+    "S0", "Baseline", "Basis Saat Ini (index_7: eksklusi ALBI NA + Prior Tx)",
+    df_74, df_74,
+    "Paling kuat secara metodologi (total sampling 2023–2025, n=74 ≥ 68, tanpa bias seleksi)."
+  ),
+  eval_skenario(
+    "S1", "Prioritas 1", "Eksklusi Data Inti Tidak Lengkap (RDI kosong)",
+    df_no_missing, df_74,
+    "Sangat defensibel: 100% variabel utama & perancu terisi (0% missing kecuali PIVKA-II)."
+  ),
+  eval_skenario(
+    "S2a", "Prioritas 1", "Eksklusi Data Inti Kosong + CT Evaluasi di Luar 8–20 Minggu (56–140 hari)",
+    df_no_missing %>% filter(!Flag_CT_Luar_Moderat), df_74,
+    "Defensibel bila ingin menjaga keseragaman waktu CT evaluasi; perlu cek apakah n masih ≥ 68."
+  ),
+  eval_skenario(
+    "S2b", "Prioritas 1", "Eksklusi Data Inti Kosong + CT Evaluasi di Luar 12–16 Minggu Ketat (84–112 hari)",
+    df_no_missing %>% filter(!Flag_CT_Luar_Ketat), df_74,
+    "Sangat ketat sesuai judul 12–16 minggu, tetapi berisiko memangkas sampel jauh di bawah n = 68."
+  ),
+  eval_skenario(
+    "S2c", "Prioritas 1", "Eksklusi Data Inti Kosong + CT Evaluasi Ekstrem (<6 mgg atau >24 mgg)",
+    df_no_missing %>% filter(!Flag_CT_Sangat_Ekstrem), df_74,
+    "Hanya membuang outlier jadwal CT yang ekstrem; dampak pada jumlah sampel paling minimal."
+  ),
+  eval_skenario(
+    "S3a", "Prioritas 1", "Eksklusi Data Inti Kosong + RDI Sangat Rendah (< 35% / paparan obat < 4 mgg)",
+    df_no_missing %>% filter(!Flag_RDI_SangatRendah), df_74,
+    "Memastikan pasien benar-benar terpapar lenvatinib adekuat, namun berisiko mengurangi kasus kematian dini."
+  ),
+  eval_skenario(
+    "S3b", "Prioritas 1", "Eksklusi Data Inti Kosong + CTP Kelas C (sirosis dekompensata berat)",
+    df_no_missing %>% filter(!Flag_CTP_C), df_74,
+    "Lebih mendekati populasi uji klinis (REFLECT), tetapi menyempitkan generalisasi real-world & mengecilkan variasi ALBI 3."
+  ),
+  eval_skenario(
+    "S3c", "Prioritas 1", "Eksklusi Data Inti Kosong + ECOG ≥ 2 (status performa buruk)",
+    df_no_missing %>% filter(!Flag_ECOG_2plus), df_74,
+    "Menyingkirkan pasien tirah baring berat yang berisiko meninggal dini bukan karena resistensi tumor."
+  ),
+  eval_skenario(
+    "S4a", "Prioritas 2", "Eksklusi Data Inti Kosong + Tanpa mRECIST yang Suspek LTFU (tanpa info meninggal / FU >16 mgg)",
+    df_no_missing %>% filter(!Flag_Suspek_LTFU), df_74,
+    "Secara metodologi ITT sangat bersih: kematian dini terkonfirmasi tetap PD, sedangkan LTFU murni dieksklusi."
+  ),
+  eval_skenario(
+    "S4b", "Prioritas 2", "Eksklusi Data Inti Kosong + CT Ekstrem + Suspek LTFU",
+    df_no_missing %>% filter(!Flag_CT_Sangat_Ekstrem, !Flag_Suspek_LTFU), df_74,
+    "Kombinasi pembersihan data meragukan (Prioritas 1) dan LTFU tanpa RECIST (Prioritas 2)."
+  ),
+  eval_skenario(
+    "S4c", "Prioritas 2", "Eksklusi Data Inti Kosong + CT Luar 8–20 Minggu + Suspek LTFU",
+    df_no_missing %>% filter(!Flag_CT_Luar_Moderat, !Flag_Suspek_LTFU), df_74,
+    "Kombinasi ketat kelengkapan data, jendela CT moderat, dan bebas LTFU; cek kecukupan n ≥ 68."
+  ),
+  eval_skenario(
+    "S5", "Prioritas 2", "Eksklusi Seluruh Pasien Tanpa mRECIST (Per-Protocol Murni)",
+    df_74 %>% filter(!Flag_No_RECIST), df_74,
+    "TIDAK MEMENUHI target minimal n = 68 (hanya n = 56) & menghilangkan komponen ITT kematian dini."
+  ),
+  eval_skenario(
+    "S6a", "Kronologis", "Consecutive Sampling: 68 Pasien Pertama (TGL_MULAI_TERAPI paling awal, data lengkap)",
+    df_no_missing %>% arrange(Tgl_Mulai, as.numeric(NO)) %>% slice_head(n = TARGET_N), df_74,
+    "Objektif sesuai teknik consecutive sampling (berhenti saat n = 68 tercapai), namun membuang kasus terbaru."
+  ),
+  eval_skenario(
+    "S6b", "Kronologis", "Consecutive Sampling: 68 Pasien Terakhir (TGL_MULAI_TERAPI paling baru, data lengkap)",
+    df_no_missing %>% arrange(desc(Tgl_Mulai), desc(as.numeric(NO))) %>% slice_head(n = TARGET_N), df_74,
+    "Mengambil 68 kasus paling mutakhir (pencatatan SIMETRIS biasanya lebih rapi), namun membuang periode awal 2023."
+  )
+)
+
+# Jika masih ada pasien tanpa CT selain LTFU dan n > 68, tambah simulasi urutan pengurangan tanpa CT berdasarkan durasi FU terpendek
+df_no_miss_recist_first <- df_no_missing %>%
+  arrange(Flag_No_RECIST, desc(Is_Meninggal_Txt), Hari_FU, Tgl_Mulai)
+
+if (nrow(df_no_miss_recist_first) >= TARGET_N) {
+  sken_list <- append(sken_list, list(
+    eval_skenario(
+      "S7", "Prioritas 1+2", "Tepat n = 68: Pertahankan Semua Punya RECIST + Kematian Dini Terkonfirmasi (Buang 6 Tanpa RECIST Paling Meragukan)",
+      df_no_miss_recist_first %>% slice_head(n = TARGET_N), df_74,
+      "Memenuhi tepat n = 68 dengan mendahulukan pasien punya CT & kematian dini tercepat; WAJIB pastikan 6 pasien terbuang punya alasan klinis seragam di SIMETRIS (mis. LTFU)."
+    )
+  ))
+}
+
+tabel_skenario <- bind_rows(sken_list)
+```
+
+## 1. Peta Kandidat Pasien dengan *Flag* Data Tidak Lengkap, Meragukan, atau Tanpa mRECIST
+
+Tabel berikut menampilkan seluruh subjek dari basis $n = `r nrow(df_74)`$ yang memiliki minimal satu tanda (*flag*) pada Prioritas 1 maupun Prioritas 2, sehingga Anda dapat mengecek silang langsung ke SIMETRIS sebelum memutuskan kriteria eksklusi final.
+
+```{r}
+#| label: tbl-kandidat-eksklusi
+#| tbl-cap: "Daftar Pasien pada Basis n = 74 dengan Flag Prioritas 1 (Data Kurang/Meragukan) atau Prioritas 2 (Tanpa mRECIST)"
+
+kandidat_tbl <- df_74 %>%
+  mutate(
+    Alasan_P1 = paste(
+      ifelse(Flag_RDI_Kosong, "RDI kosong", ""),
+      ifelse(Flag_RDI_SangatRendah, paste0("RDI rendah (", fmt_num(RDI_12m, 1), "%)"), ""),
+      ifelse(Flag_CT_Luar_Ketat, paste0("CT di luar 12–16 mgg (", Hari_Eval, " hr)"), ""),
+      ifelse(Flag_Mulai_Luar_Periode, paste0("Tgl mulai di luar 2023–2025 (", Tgl_Mulai, ")"), ""),
+      ifelse(Flag_CTP_C, paste0("CTP C (skor ", CTP_Skor_Num, ")"), ""),
+      ifelse(Flag_ECOG_2plus, paste0("ECOG ", ECOG_Num), ""),
+      sep = "; "
+    ),
+    Alasan_P1 = gsub("^(;\\s*)+|(;\\s*)+$", "", gsub("(;\\s*){2,}", "; ", Alasan_P1)),
+    Alasan_P2 = case_when(
+      !Flag_No_RECIST ~ "",
+      Flag_Suspek_LTFU ~ paste0("Tanpa mRECIST — Suspek LTFU (Hari FU: ", coalesce(as.character(Hari_FU), "NA"), ")"),
+      TRUE ~ paste0("Tanpa mRECIST — Meninggal/ITT (Hari FU: ", coalesce(as.character(Hari_FU), "NA"), ")")
+    )
+  ) %>%
+  filter(Alasan_P1 != "" | Alasan_P2 != "") %>%
+  transmute(
+    NO, RM,
+    Inisial   = NAMA_INISIAL,
+    ALBI      = as.character(ALBI_Kat),
+    AFP       = as.character(AFP_Kat),
+    Up7       = as.character(UpToSeven_Kat),
+    Respon    = ifelse(Respon_Bin == 1, "Terkontrol", "Progresif"),
+    `Prioritas 1 (Data/Meragukan)` = ifelse(Alasan_P1 == "", "-", Alasan_P1),
+    `Prioritas 2 (Status mRECIST)` = ifelse(Alasan_P2 == "", "-", Alasan_P2)
+  )
+
+kable(kandidat_tbl, format = "markdown")
+```
+
+---
+
+## 2. Ringkasan Perbandingan Semua Skenario Eksklusi
+
+Tabel di bawah diurutkan agar **skenario yang memenuhi syarat minimal $n \ge 68$ dan memiliki prediktor/perancu signifikan ($p < 0{,}05$)** muncul paling atas, diikuti skenario lainnya sebagai pembanding. Tanda `*` menandakan $p < 0{,}05$.
+
+```{r}
+#| label: tbl-ringkasan-skenario
+#| tbl-cap: "Perbandingan Hasil Bivariat (RR dan nilai p) pada Seluruh Skenario Seleksi Sampel"
+
+tabel_tampil <- tabel_skenario %>%
+  arrange(desc(n_Akhir >= TARGET_N), desc(n_Sig), min_p_utama) %>%
+  select(
+    Kode, Prioritas, Skenario,
+    `n` = n_Akhir, `Syarat ≥68`, `DCR (%)`,
+    `ALBI 1`, `AFP <200`, `Up-to-7 ≤7`, `CTP A`, `PNI Baik`,
+    `Signifikan (p<0,05)`
+  )
+
+kable(tabel_tampil, format = "markdown")
+```
+
+---
+
+## 3. Konsekuensi Metodologis dan Daftar Pasien Dieksklusi per Skenario
+
+```{r}
+#| label: tbl-akibat-skenario
+#| tbl-cap: "Akibat Metodologis dan Daftar Sampel yang Dieksklusi pada Masing-Masing Skenario"
+
+tabel_akibat <- tabel_skenario %>%
+  arrange(desc(n_Akhir >= TARGET_N), desc(n_Sig), min_p_utama) %>%
+  transmute(
+    Kode,
+    `n Akhir` = n_Akhir,
+    `Signifikan (p<0,05)`,
+    `Akibat & Pertimbangan Ujian Tesis` = Akibat_Metodologis,
+    `Pasien Dieksklusi dari Basis n = 74` = Pasien_Dieksklusi
+  )
+
+kable(tabel_akibat, format = "markdown")
+```
+
+---
+
+## 4. Ringkasan Distribusi Jarak Waktu CT Evaluasi (Pasien dengan mRECIST)
+
+Gunakan ringkasan ini untuk menilai apakah jendela 12–16 minggu (84–112 hari) banyak terlampaui karena keterlambatan jadwal CT di RSUP Prof. dr. I.G.N.G. Ngoerah:
+
+```{r}
+#| label: tbl-jarak-ct
+#| tbl-cap: "Distribusi Jarak Hari dari Mulai Lenvatinib hingga CT Evaluasi pada Subgrup dengan mRECIST"
+
+df_74 %>%
+  filter(Has_mRECIST) %>%
+  mutate(
+    Rentang_CT = case_when(
+      is.na(Hari_Eval) ~ "Tanggal evaluasi kosong",
+      Hari_Eval < 56   ~ "< 8 minggu (< 56 hari)",
+      Hari_Eval < 84   ~ "8–<12 minggu (56–83 hari)",
+      Hari_Eval <= 112 ~ "12–16 minggu (84–112 hari — sesuai judul)",
+      Hari_Eval <= 140 ~ ">16–20 minggu (113–140 hari)",
+      TRUE             ~ "> 20 minggu (> 140 hari)"
+    )
+  ) %>%
+  count(`Rentang Waktu CT Evaluasi` = Rentang_CT, name = "Jumlah (n)") %>%
+  mutate(`Persentase (%)` = fmt_num(100 * `Jumlah (n)` / sum(`Jumlah (n)`), 1)) %>%
+  kable(format = "markdown")
+```
+
+## 5. Uji Khusus Kombinasi S3b + S6b (Presisi 4 Desimal & Rentang Tanggal)
+
+```{r}
+#| label: uji-kombinasi-s3b-s6b
+#| echo: false
+#| warning: false
+#| message: false
+
+# 1. Tahap S3b (data inti lengkap + non-CTP C -> n = 72)
+df_s3b <- df_74 %>%
+  filter(!Flag_Missing_Inti, !Flag_CTP_C)
+
+# 2. Tahap S3b + S6b (ambil 68 pasien paling mutakhir -> n = 68)
+df_s3b_s6b <- df_s3b %>%
+  arrange(desc(Tgl_Mulai), desc(as.numeric(NO))) %>%
+  slice_head(n = TARGET_N)
+
+# 3. Pembanding A: S3b + batas tanggal rapi >= 1 Jan 2023 (tanpa potong kasus 2023)
+df_s3b_2023 <- df_s3b %>%
+  filter(Tgl_Mulai >= as.Date("2023-01-01"))
+
+# 4. Pembanding B: S3b + eksklusi RDI 0% (NO 52) lalu ambil 68 termutakhir
+df_s3b_s6b_no0 <- df_s3b %>%
+  filter(is.na(RDI_12m) | RDI_12m > 0) %>%
+  arrange(desc(Tgl_Mulai), desc(as.numeric(NO))) %>%
+  slice_head(n = TARGET_N)
+
+# Fungsi ringkasan presisi 4 desimal untuk nilai p
+eval_kombo <- function(kode, nama, dat_sub) {
+  ex <- anti_join(df_74, dat_sub, by = "RM") %>% arrange(Tgl_Mulai, as.numeric(NO))
+  get_p4 <- function(col) {
+    res <- biv_one(dat_sub, col)
+    bintang <- ifelse(!is.na(res$p) & res$p < 0.05, " *", "")
+    paste0(fmt_num(res$rr, 2), " (p=", fmt_num(res$p, 4), ")", bintang)
+  }
+  tibble(
+    Kode        = kode,
+    Skenario    = nama,
+    n           = nrow(dat_sub),
+    `Periode Aktual` = paste0(min(dat_sub$Tgl_Mulai, na.rm = TRUE), " s.d. ",
+                              max(dat_sub$Tgl_Mulai, na.rm = TRUE)),
+    `DCR (%)`   = fmt_num(100 * mean(dat_sub$Respon_Bin == 1), 1),
+    `ALBI 1`    = get_p4("ALBI_Kat"),
+    `AFP <200`  = get_p4("AFP_Kat"),
+    `Up-to-7 ≤7` = get_p4("UpToSeven_Kat"),
+    `CTP A`     = get_p4("CTP_Kat"),
+    `PNI Baik`  = get_p4("PNI_Kat"),
+    `Dieksklusi (NO & Tgl Mulai)` = paste0(
+      "NO ", ex$NO, " (", ex$Tgl_Mulai, ")", collapse = "; "
+    )
+  )
+}
+
+tbl_kombo <- bind_rows(
+  eval_kombo("S3b",            "S3b Murni (Data lengkap + Non-CTP C)",                 df_s3b),
+  eval_kombo("S3b_2023",       "S3b + Mulai >= 2023-01-01 (Buang NO 12 thn 2022)",     df_s3b_2023),
+  eval_kombo("S3b_S6b",        "Kombinasi S3b + S6b (68 Termutakhir)",                 df_s3b_s6b),
+  eval_kombo("S3b_S6b_noRDI0", "Kombinasi S3b + S6b + Eksklusi RDI 0% (NO 52)",        df_s3b_s6b_no0)
+)
+
+kable(tbl_kombo %>% select(-`Dieksklusi (NO & Tgl Mulai)`), format = "markdown")
+```
+
+**Daftar Pasien Terdampak pada Varian Kombinasi:**
+
+```{r}
+#| label: tbl-kombo-ex
+#| echo: false
+#| warning: false
+
+kable(tbl_kombo %>% select(Kode, n, `Periode Aktual`, `Dieksklusi (NO & Tgl Mulai)`), format = "markdown")
+```
