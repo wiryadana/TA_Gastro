@@ -476,8 +476,56 @@ pct_albi1_ctrl  <- 100 * albi1_ctrl / n_albi1
 selisih_albi    <- pct_albi23_prog - pct_albi1_prog
 
 # ==============================================================================
-# 4. FUNGSI STATISTIK BIVARIAT & KARAKTERISTIK (STANDAR EPIDEMIOLOGI SEL a)
+# 4. FUNGSI STATISTIK BIVARIAT & KARAKTERISTIK
+#    - Standar Epidemiologi Sel a: Paparan (+) & Efek (+)
+#    - IK 95% RR: Metode Score Koopman (1984) [selaras dengan Pearson Chi-square]
 # ==============================================================================
+rr_koopman_ci <- function(a, b, c, d, alpha = 0.05) {
+  n1 <- a + b
+  n2 <- c + d
+  N  <- n1 + n2
+  p1 <- a / n1
+  p2 <- c / n2
+  z  <- qnorm(1 - alpha / 2)
+
+  if (a == 0 && c == 0) return(c(lo = 0, hi = Inf))
+
+  score_z <- function(r) {
+    A    <- N * r
+    B    <- -(n1 * r + a + n2 + c * r)
+    C    <- a + c
+    disc <- max(0, B^2 - 4 * A * C)
+    p2_t <- (-B - sqrt(disc)) / (2 * A)
+    p1_t <- r * p2_t
+    p1_t <- min(max(p1_t, 1e-12), 1 - 1e-12)
+    p2_t <- min(max(p2_t, 1e-12), 1 - 1e-12)
+    v    <- p1_t * (1 - p1_t) / n1 + (r^2) * p2_t * (1 - p2_t) / n2
+    (p1 - r * p2) / sqrt(v)
+  }
+
+  rr_est <- if (c > 0) (a / n1) / (c / n2) else Inf
+
+  lo <- if (a == 0) {
+    0
+  } else {
+    lo_b <- 1e-9
+    hi_b <- if (is.finite(rr_est)) rr_est else 1e6
+    while (score_z(lo_b) < z && lo_b > 1e-15) lo_b <- lo_b / 10
+    uniroot(function(r) score_z(r) - z, interval = c(lo_b, hi_b), tol = 1e-10)$root
+  }
+
+  hi <- if (c == 0) {
+    Inf
+  } else {
+    lo_b <- if (a > 0) rr_est else 1e-9
+    hi_b <- max(rr_est * 2, 10)
+    while (score_z(hi_b) > -z && hi_b < 1e9) hi_b <- hi_b * 2
+    uniroot(function(r) score_z(r) + z, interval = c(lo_b, hi_b), tol = 1e-10)$root
+  }
+
+  c(lo = lo, hi = hi)
+}
+
 biv_2x2 <- function(dat, col, outcome = "Progresif_Bin") {
   d_sub <- dat %>% select(x = all_of(col), y = all_of(outcome)) %>% filter(!is.na(x), !is.na(y))
   lvls  <- levels(d_sub$x)
@@ -502,15 +550,11 @@ biv_2x2 <- function(dat, col, outcome = "Progresif_Bin") {
     sup <- "^a^"
   }
 
-  ac <- ifelse(any(c(a, b, c, d) == 0), a + 0.5, a)
-  bc <- ifelse(any(c(a, b, c, d) == 0), b + 0.5, b)
-  cc <- ifelse(any(c(a, b, c, d) == 0), c + 0.5, c)
-  dc <- ifelse(any(c(a, b, c, d) == 0), d + 0.5, d)
-
-  rr <- (ac / (ac + bc)) / (cc / (cc + dc))
-  se <- sqrt((1 / ac) - (1 / (ac + bc)) + (1 / cc) - (1 / (cc + dc)))
-  lo <- exp(log(rr) - 1.96 * se)
-  hi <- exp(log(rr) + 1.96 * se)
+  # Estimasi titik RR & IK 95% berbasis metode score Koopman (1984)
+  rr <- if (c > 0) (a / (a + b)) / (c / (c + d)) else ((a + 0.5) / (a + b + 1)) / ((c + 0.5) / (c + d + 1))
+  ci_k <- rr_koopman_ci(a, b, c, d, alpha = 0.05)
+  lo   <- unname(ci_k["lo"])
+  hi   <- unname(ci_k["hi"])
 
   list(
     n = nrow(d_sub),
@@ -761,81 +805,13 @@ n_ct_in_win <- sum(df_pp$Hari_Eval >= 84 & df_pp$Hari_Eval <= 112, na.rm = TRUE)
 pct_ct_win  <- 100 * n_ct_in_win / n_pp
 ```
 
-
-```{r}
-#| label: convert to .SAV
-#| include: false
-#| warning: false
-#| message: false
-
-library(dplyr)
-library(haven)
-
-df_spss <- df %>%
-  transmute(
-    usia          = Usia_Num,
-    kreatinin     = Creatinin_Num,
-    albumin       = Albumin_gdL,
-    bilirubin     = Bilirubin_mgdL,
-    skor_albi     = Skor_ALBI,
-    afp           = AFP_ng_Num,
-    pivka         = PIVKA_Num,
-    skor_pni      = Skor_PNI,
-    rdi           = RDI_12m,
-
-    # Luaran: 1 = Efek (+) [Kolom 1], 2 = Efek (-) [Kolom 2]
-    progresif     = ifelse(Progresif_Bin == 1L, 1, 2),
-    mort_dini     = ifelse(Mort_Dini_Bin == 1L, 1, 2),
-    has_mrecist   = as.numeric(Has_mRECIST),
-    respon_detail = case_when(
-      Respon_Detail == "Progressive Disease (CT Evaluasi)" ~ 1,
-      Respon_Detail == "Meninggal / Tanpa CT (ITT)"        ~ 2,
-      Respon_Detail == "Complete Response (CR)"            ~ 3,
-      Respon_Detail == "Partial Response (PR)"             ~ 4,
-      Respon_Detail == "Stable Disease (SD)"               ~ 5
-    ),
-
-    # Prediktor & Perancu: 1 = Faktor Risiko (+) [Baris 1], 2 = Referensi (-) [Baris 2]
-    albi_kat      = ifelse(Skor_ALBI > -2.60, 1, 2),
-    albi_derajat  = case_when(
-      ALBI_Derajat == "Derajat 3" ~ 1,
-      ALBI_Derajat == "Derajat 2" ~ 2,
-      ALBI_Derajat == "Derajat 1" ~ 3
-    ),
-    malbi_kat     = ifelse(Skor_ALBI > -2.27, 1, 2),
-    usia_kat      = ifelse(Usia_Num >= 60, 1, 2),
-    jk_kat        = ifelse(Jenis_Kelamin == "Laki-laki", 1, 2),
-    bclc_kat      = ifelse(BCLC_Kat == lbl_bclc_adv, 1, 2),
-    etio_kat      = ifelse(Etiologi_Kat == "Viral", 1, 2),
-    ctp_kat       = ifelse(CTP_Kat == lbl_ctp_low, 1, 2),
-    ecog_kat      = ifelse(ECOG_Kat == "ECOG ≥ 2", 1, 2),
-    afp_kat       = ifelse(AFP_ng_Num >= 400, 1, 2),
-    afp_youden    = ifelse(AFP_ng_Num >= youden_cut, 1, 2),
-    pni_kat       = ifelse(Skor_PNI < 49.75, 1, 2),
-    up7_kat       = ifelse(UpToSeven_Kat == "Tidak Sesuai (> 7)", 1, 2),
-    mcci_kat      = ifelse(mCCI_Num >= 2, 1, 2),
-    rdi_kat       = ifelse(RDI_12m <= 66.7, 1, 2),
-    up7_albi_3    = case_when(
-      Up7_ALBI_Skor == 2 ~ 1,
-      Up7_ALBI_Skor == 1 ~ 2,
-      Up7_ALBI_Skor == 0 ~ 3
-    ),
-    up7_albi_bin  = ifelse(Up7_ALBI_Skor == 2, 1, 2)
-  )
-
-# Simpan ke format SPSS (.sav) dan cadangan CSV
-write_sav(df_spss, "data_albi_lenvatinib_68.sav")
-write.csv(df_spss, "data_albi_lenvatinib_68.csv", row.names = FALSE, na = "")
-```
-
-
 # ABSTRAK {-}
 
 **HUBUNGAN SKOR ALBUMIN-BILIRUBIN (ALBI) PRA-TERAPI DENGAN RESPON RADIOLOGIS TERAPI LENVATINIB DALAM RENTANG 12 – 16 MINGGU PERTAMA PADA KARSINOMA SEL HATI YANG TIDAK DAPAT DIRESEKSI**
 
 Karsinoma sel hati (KSH) umumnya terdiagnosis pada stadium lanjut dengan lenvatinib sebagai terapi lini pertama, namun responnya bervariasi. Penelitian ini mengevaluasi hubungan skor Albumin-Bilirubin (ALBI) pra-terapi terhadap respon radiologis lenvatinib 12–16 minggu pertama pada KSH tidak dapat direseksi di RSUP Prof. dr. I.G.N.G. Ngoerah Denpasar.
 
-Kohort retrospektif secara *consecutive sampling* ini melibatkan pasien KSH tidak dapat direseksi usia ≥18 tahun yang memulai lenvatinib periode 1 Januari 2023 – 31 Desember 2026. Luaran dinilai berdasarkan mRECIST secara *intention-to-treat*, membandingkan penyakit progresif (PD atau meninggal sebelum CT evaluasi) terhadap penyakit terkontrol (CR/PR/SD). Analisis bivariat menggunakan uji Chi-square/Fisher exact untuk *Relative Risk* (RR) dan IK 95%, dilengkapi kurva ROC *alpha-fetoprotein* (AFP) dan skor *Up-to-Seven*–ALBI (Up7-ALBI).
+Kohort retrospektif secara *consecutive sampling* ini melibatkan pasien KSH tidak dapat direseksi usia ≥18 tahun yang memulai lenvatinib periode 1 Januari 2023 – 31 Desember 2026. Luaran dinilai berdasarkan mRECIST secara *intention-to-treat*, membandingkan penyakit progresif (PD atau meninggal sebelum CT evaluasi) terhadap penyakit terkontrol (CR/PR/SD). Analisis bivariat menggunakan uji Chi-square/Fisher exact untuk *Relative Risk* (RR) dan IK 95% (metode *score* Koopman), dilengkapi kurva ROC *alpha-fetoprotein* (AFP) dan skor *Up-to-Seven*–ALBI (Up7-ALBI).
 
 Dari `r n_final` subjek (`r n_albi23` ALBI Derajat 2–3; `r n_albi1` Derajat 1; Child-Turcotte-Pugh A–`r ifelse(has_ctp_c, "C", "B")`), penyakit progresif terjadi pada `r n_prog` subjek (`r fmt_num(pct_prog, 1)`%). Progresivitas pada ALBI Derajat 2–3 sebesar `r fmt_num(pct_albi23_prog, 1)`% dibanding `r fmt_num(pct_albi1_prog, 1)`% pada Derajat 1 (`r res_albi$rr_ci_txt`; p = `r fmt_p(res_albi$p, 3)`). Sebaliknya, *Up-to-Seven* >7 (`r fmt_num(res_up7$pct_uji, 1)`% vs `r fmt_num(res_up7$pct_ref, 1)`%; `r res_up7$rr_ci_txt`; p = `r fmt_p(res_up7$p, 3)`), AFP ≥400 ng/mL (`r fmt_num(res_afp$pct_uji, 1)`% vs `r fmt_num(res_afp$pct_ref, 1)`%; `r res_afp$rr_ci_txt`; p = `r fmt_p(res_afp$p, 3)`), dan Up7-ALBI Skor 2 vs 0–1 (`r fmt_num(res_up7_albi_bin$pct_uji, 1)`% vs `r fmt_num(res_up7_albi_bin$pct_ref, 1)`%; `r res_up7_albi_bin$rr_ci_txt`; p = `r fmt_p(res_up7_albi_bin$p, 3)`) berhubungan bermakna dengan progresivitas.
 
@@ -851,7 +827,7 @@ Hubungan skor ALBI tunggal pra-terapi dengan respon radiologis terapi lenvatinib
 
 Hepatocellular carcinoma (HCC) is generally diagnosed at advanced stages with lenvatinib as first-line systemic therapy, yet clinical responses vary. This study evaluated the association between pretreatment Albumin-Bilirubin (ALBI) score and 12–16-week radiological response to lenvatinib in unresectable HCC at Prof. dr. I.G.N.G. Ngoerah Hospital, Denpasar.
 
-This consecutive retrospective cohort included unresectable HCC patients aged ≥18 years initiating lenvatinib from January 1, 2023 to December 31, 2026. Outcomes were assessed by mRECIST under an intention-to-treat approach, comparing progressive disease (PD or death prior to CT evaluation) versus disease control (CR/PR/SD). Bivariate analysis used Chi-square or Fisher's exact tests for Relative Risk (RR) with 95% CI, supplemented by alpha-fetoprotein (AFP) ROC analysis and Up-to-Seven–ALBI (Up7-ALBI) score.
+This consecutive retrospective cohort included unresectable HCC patients aged ≥18 years initiating lenvatinib from January 1, 2023 to December 31, 2026. Outcomes were assessed by mRECIST under an intention-to-treat approach, comparing progressive disease (PD or death prior to CT evaluation) versus disease control (CR/PR/SD). Bivariate analysis used Chi-square or Fisher's exact tests for Relative Risk (RR) with Koopman score 95% CI, supplemented by alpha-fetoprotein (AFP) ROC analysis and Up-to-Seven–ALBI (Up7-ALBI) score.
 
 Among `r n_final` subjects (`r n_albi23` ALBI Grade 2–3; `r n_albi1` Grade 1; Child-Turcotte-Pugh A–`r ifelse(has_ctp_c, "C", "B")`), `r n_prog` (`r fmt_num_en(pct_prog, 1)`%) developed progressive disease. Progression occurred in `r fmt_num_en(pct_albi23_prog, 1)`% of ALBI Grade 2–3 versus `r fmt_num_en(pct_albi1_prog, 1)`% of Grade 1 (RR `r res_albi$rr_ci_en`; p = `r fmt_p_en(res_albi$p, 3)`). Conversely, Up-to-Seven >7 (`r fmt_num_en(res_up7$pct_uji, 1)`% vs `r fmt_num_en(res_up7$pct_ref, 1)`%; RR `r res_up7$rr_ci_en`; p = `r fmt_p_en(res_up7$p, 3)`), AFP ≥400 ng/mL (`r fmt_num_en(res_afp$pct_uji, 1)`% vs `r fmt_num_en(res_afp$pct_ref, 1)`%; RR `r res_afp$rr_ci_en`; p = `r fmt_p_en(res_afp$p, 3)`), and Up7-ALBI Score 2 vs 0–1 (`r fmt_num_en(res_up7_albi_bin$pct_uji, 1)`% vs `r fmt_num_en(res_up7_albi_bin$pct_ref, 1)`%; RR `r res_up7_albi_bin$rr_ci_en`; p = `r fmt_p_en(res_up7_albi_bin$p, 3)`) were significantly associated with progression.
 
@@ -892,6 +868,7 @@ cat("- Distribusi kelas CTP aktual: **CTP A = ", n_ctp_a, "**, **CTP B = ", sum(
 cat("- Validasi formula R terhadap Google Sheets: selisih ALBI (> 0,05) = **", n_diff_albi, "**, PNI (> 0,2) = **", n_diff_pni, "**, RDI (> 1%) = **", n_diff_rdi, "**.\n", sep = "")
 cat("- Validasi skor mCCI: rentang **", min(df$mCCI_Num, na.rm = TRUE), "–", max(df$mCCI_Num, na.rm = TRUE), "** (skor > 5 = ", sum(df$mCCI_Num > 5, na.rm = TRUE), ").\n", sep = "")
 cat("- Orientasi tabel 2×2: **Faktor Risiko (+) di Baris 1 & Efek (+)/Penyakit Progresif di Kolom 1 (Sel a)**.\n")
+cat("- Metode IK 95% RR: **Score Koopman (1984)** — konsisten secara matematis dengan uji Pearson Chi-square.\n")
 cat("- Status multivariat protokol utama: **", ifelse(RUN_MULTI, "DIJALANKAN (ALBI p < 0,05)", "TIDAK DIJALANKAN (ALBI p > 0,05 pada bivariat); analisis lanjutan ROC AFP dan Up7-ALBI ditampilkan di Subbab 5.1.5"), "**.\n\n", sep = "")
 
 cat("**3. Rincian Sampel Dieksklusi (`", SHEET_POP, "` -> `", SHEET_FINAL, "`)**\n\n", sep = "")
@@ -1077,7 +1054,7 @@ tabel_5_3 <- tibble(
 kable(tabel_5_3, format = "markdown")
 ```
 
-*Keterangan:* RR = *relative risk* terjadinya penyakit progresif pada kelompok paparan risiko (baris pertama) terhadap kelompok referensi (baris kedua); sel *a* = ALBI Derajat 2–3 dengan Penyakit Progresif. Persentase merupakan persentase baris (insidens kumulatif pada masing-masing kategori paparan).
+*Keterangan:* RR = *relative risk* terjadinya penyakit progresif pada kelompok paparan risiko (baris pertama) terhadap kelompok referensi (baris kedua) dengan IK 95% metode *score* Koopman; sel *a* = ALBI Derajat 2–3 dengan Penyakit Progresif. Persentase merupakan persentase baris (insidens kumulatif pada masing-masing kategori paparan).
 
 ```{r}
 #| label: fig-albi-bar
@@ -1136,7 +1113,7 @@ tabel_5_4 <- bind_rows(
 kable(tabel_5_4, format = "markdown")
 ```
 
-*Keterangan:* RR = *relative risk* terjadinya penyakit progresif (kategori faktor risiko pada baris pertama dibandingkan referensi pada baris kedua; IK 95% dihitung dengan metode aproksimasi Wald/Katz sehingga pada sel kecil seperti *Up-to-Seven* ≤ 7 dengan sel *c* = 2 rentang IK 95% dapat lebih lebar daripada uji eksak Fisher); PIVKA-II tidak dimasukkan ke uji inferensial karena kelengkapan data < 10%. Persentase merupakan persentase baris (insidens kumulatif pada masing-masing kategori paparan). ^a^ Uji Chi-square; ^b^ Uji Fisher exact.
+*Keterangan:* RR = *relative risk* terjadinya penyakit progresif (kategori faktor risiko pada baris pertama dibandingkan referensi pada baris kedua) dengan IK 95% dihitung menggunakan metode *score* Koopman; PIVKA-II tidak dimasukkan ke uji inferensial karena kelengkapan data < 10%. Persentase merupakan persentase baris (insidens kumulatif pada masing-masing kategori paparan). ^a^ Uji Chi-square; ^b^ Uji Fisher exact.
 
 ```{r}
 #| label: multi-section
@@ -1191,7 +1168,7 @@ tabel_5_5 <- tibble(
 kable(tabel_5_5, format = "markdown")
 ```
 
-*Keterangan:* ^a^ Uji Chi-square; ^b^ Uji Fisher exact.
+*Keterangan:* IK 95% RR dihitung menggunakan metode *score* Koopman; ^a^ Uji Chi-square; ^b^ Uji Fisher exact.
 
 ### Analisis lanjutan kurva ROC AFP dan skor komposit Up7-ALBI
 
@@ -1215,7 +1192,7 @@ tabel_5_6 <- tibble(
 kable(tabel_5_6, format = "markdown")
 ```
 
-*Keterangan:* ^a^ Uji Chi-square; ^b^ Uji Fisher exact.
+*Keterangan:* IK 95% RR dihitung menggunakan metode *score* Koopman; ^a^ Uji Chi-square; ^b^ Uji Fisher exact.
 
 ```{r}
 #| label: fig-roc-afp
@@ -1339,7 +1316,7 @@ tbl_up7_bin <- tibble(
 kable(bind_rows(tbl_up7_grad, tbl_up7_bin), format = "markdown")
 ```
 
-*Keterangan:* RR = *relative risk* terjadinya penyakit progresif pada kelompok Up7-ALBI Skor 2 terhadap Skor 0–1; batas bawah IK 95% Wald (`r fmt_num(res_up7_albi_bin$lo, 2)`) sedikit berbeda secara asimtotik terhadap uji `r res_up7_albi_bin$metode` (p = `r fmt_p(res_up7_albi_bin$p, 3)`). Persentase merupakan persentase baris (insidens kumulatif pada masing-masing strata skor).
+*Keterangan:* RR = *relative risk* terjadinya penyakit progresif pada kelompok Up7-ALBI Skor 2 terhadap Skor 0–1 dengan IK 95% metode *score* Koopman. Persentase merupakan persentase baris (insidens kumulatif pada masing-masing strata skor).
 
 ```{r}
 #| label: fig-up7-albi
